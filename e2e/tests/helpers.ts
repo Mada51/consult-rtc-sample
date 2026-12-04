@@ -23,20 +23,24 @@ export function newRoomId(): string {
   return `e2e-${randomUUID()}`;
 }
 
-/** 서로 격리된 컨텍스트에서 페이지를 연다. 탭 하나가 참가자 한 명이다. */
+/**
+ * 서로 격리된 컨텍스트에 빈 탭을 만든다. 탭 하나가 참가자 한 명이다.
+ * 페이지 이동은 join에서 한다. 이동이 실패해도 참가자가 이미 만들어져 있어
+ * 호출한 쪽이 진단을 남기고 정리할 수 있다.
+ */
 export async function openParticipant(browser: Browser, role: Role): Promise<Participant> {
   const context = await browser.newContext();
   const page = await context.newPage();
   const logs: string[] = [];
   page.on('console', (message) => logs.push(`${message.type()}: ${message.text()}`));
   page.on('pageerror', (error) => logs.push(`pageerror: ${error.message}`));
-  await page.goto('/');
   return { role, context, page, logs };
 }
 
-/** 사용자가 하듯 폼을 채우고 입장 버튼을 누른다. */
+/** 사용자가 하듯 페이지를 열고 폼을 채운 뒤 입장 버튼을 누른다. */
 export async function join(participant: Participant, roomId: string): Promise<void> {
   const { page, role } = participant;
+  await page.goto('/');
   await page.getByTestId('room-input').fill(roomId);
   await page.getByTestId('role-select').selectOption(role);
   await page.getByTestId('join-button').click();
