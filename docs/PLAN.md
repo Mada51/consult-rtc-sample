@@ -278,6 +278,45 @@ consult-rtc-sample/
 | I3 | 실물 확인 | Windows Chrome 탭 2개에서 실제 카메라로 통화 |
 | I4 | 손실 주입 (선택) | 손실·지연을 준 상태의 지표 JSON 확보 |
 
+#### H1. CI·클라우드 하네스 정리(클라우드, 4단계와 병행)
+
+제품 코드가 아니라 검증 하네스를 고치는 작업이다. 클라우드 세션 하나로 하고, 4단계의 로컬 작업과 겹치지 않는다.
+
+배경:
+
+- main의 CI가 "Merge pull request #3" 커밋에서 한 번 실패했다(Actions run 47297383775의 첫 시도). E2E 첫 테스트의 `page.goto`가 `net::ERR_NETWORK_CHANGED`로 실패했고, 나머지 6건은 통과했으며, 재실행은 통과했다. `docker compose up` 직후의 첫 페이지 이동이 네트워크 구성 변화와 겹친 것으로 추정한다. 재현으로 확인한 것은 아니다.
+- 3단계의 클라우드 세션 세 개가 같은 환경 문제를 각자 풀었다. Docker 데몬이 꺼져 있고(VM이 복원되면 다시 꺼진다), Docker Hub가 가끔 429를 주고, 이미지 빌드 안의 `npm ci`가 세션 프록시의 CA를 믿지 못해 `SELF_SIGNED_CERT_IN_CHAIN`으로 실패한다. 우회는 저장소 밖에서 했고 방법도 서로 달랐다(compose override와 Dockerfile 사본, 또는 CA를 더한 로컬 `node:22-slim` 이미지). CA 묶음은 `/root/.ccr/ca-bundle.crt`에 있었다. `~/.ccr/README.md`가 있으면 Docker 항목을 참고한다.
+
+##### A. 클라우드 세션에서 저장소 파일만으로 스택을 띄운다
+
+만들 것: 클라우드 세션용 스택 기동 스크립트 하나(예: `scripts/cloud-stack-up.sh`)와, 필요하면 클라우드 전용 compose override 파일. 스크립트는 데몬이 꺼져 있으면 띄우고, 이미지 pull의 429는 간격을 두고 다시 시도하고, 빌드에 프록시 CA를 넘긴다.
+
+완료 기준:
+
+- 저장소 밖의 파일이나 손작업 없이 스크립트 한 번으로 스택이 뜨고 `/healthz`가 200이다. 두 번 실행해도 된다.
+- 기본 `docker-compose.yml`만 쓰는 로컬과 CI의 빌드는 지금과 똑같이 동작한다. CA 파일이 없는 환경에서 빌드가 깨지지 않는다.
+- 최종 이미지에 CA 파일과 `NODE_EXTRA_CA_CERTS`가 남지 않는다. CA는 `npm ci`를 실행하는 동안에만 쓰인다.
+- `CLAUDE.md` 환경 메모에 클라우드 세션에서 쓰는 명령을 적는다. `CHROME_PATH`는 환경에 미리 설정된 값(`/usr/bin/google-chrome`)을 그대로 쓴다는 것도 적는다.
+
+##### B. E2E 첫 이동의 `ERR_NETWORK_CHANGED`
+
+- 재현: "스택을 내린다 → 올린다 → 곧바로 E2E"를 20번 반복해 몇 번 실패하는지 센다. 시간을 줄이려면 첫 통화 테스트 하나만 돌려도 된다. 실패한 순간의 네트워크 변화(예: `ip monitor`)를 기록해 원인을 확인한다.
+- 재현되지 않으면 테스트 중에 네트워크 변화를 일부러 만들어(예: 더미 인터페이스에 주소를 붙였다 뗀다) 같은 오류가 나는지 본다. 그래도 같은 오류가 나지 않으면 고치지 않는다.
+- 수정: 확인한 원인에 맞는 가장 작은 수정을 고른다. 후보는 E2E를 시작하기 전에 네트워크가 가라앉기를 기다리는 것, `ERR_NETWORK_CHANGED`로 끊긴 페이지 이동만 다시 시도하는 것, 변화 자체를 없애는 설정이다. Playwright의 `retries`를 올리거나 테스트를 건너뛰는 방식은 쓰지 않는다.
+
+완료 기준:
+
+- 수정 전후로 같은 재현 절차를 같은 횟수 돌린 결과를 보고한다. 수정 뒤에는 실패가 없다.
+- 기존 E2E 9건이 그대로 통과하고 CI가 통과한다. E2E 전체 시간이 5초 넘게 늘지 않는다.
+- 원인을 확인하지 못했으면 고치지 말고, 시도한 것과 관찰한 것만 보고한다.
+
+##### 공통
+
+- 수정하는 파일: `scripts/`(새 파일), 클라우드 전용 compose override(새 파일), `signaling/Dockerfile`, `e2e/global-setup.ts`, `e2e/tests/helpers.ts`, `.github/workflows/ci.yml`, `CLAUDE.md`, `README.md`, `docs/PLAN.md`
+- 고치지 않는 파일: `signaling/src`, `web/src`, `docker-compose.yml`, `coturn/`, 기존 테스트의 판정 내용
+- 범위 밖: 클라우드 환경 자체의 설정(setup script, 환경변수). 필요하다고 판단하면 고치지 말고 보고에 권장 내용만 적는다.
+- 끝나면 브랜치를 push하고 main 대상으로 PR을 연다. PR 설명에는 작업 ID(H1), 검증 결과, 이 환경에서 확인하지 못한 것을 적는다. 병합은 하지 않는다. PR을 연 뒤에는 CI 결과와 리뷰 코멘트를 지켜보다가 실패하면 고친다.
+
 ### 5단계: Chat
 
 | ID | 작업 | 완료 기준 |
