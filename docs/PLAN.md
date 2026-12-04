@@ -25,7 +25,7 @@ Claude 앱의 Chat → Code 로컬 → Code 클라우드 → Code 로컬 → Cha
 ### 연결 흐름
 
 1. 클라이언트가 `/config`에서 ICE 서버 목록을 받는다.
-2. WebSocket으로 `join`을 보낸다.
+2. WebSocket(`/ws`)에 접속해 `join`을 보낸다.
 3. 두 번째 참가자가 들어오면, 먼저 들어와 있던 쪽이 offer를 만든다.
 4. 서버는 offer, answer, candidate를 상대에게 그대로 중계한다.
 5. P2P로 연결하고, 직접 연결이 안 되면 TURN relay를 쓴다.
@@ -34,14 +34,38 @@ Claude 앱의 Chat → Code 로컬 → Code 클라우드 → Code 로컬 → Cha
 
 | 방향 | 메시지 | 필드 |
 | --- | --- | --- |
-| 클라이언트 → 서버 | `join` | `roomId`, `role` (`agent` 또는 `customer`) |
-| 클라이언트 → 서버 | `offer`, `answer` | `sdp` |
-| 클라이언트 → 서버 | `candidate` | `candidate` |
+| 클라이언트 → 서버 | `join` | `roomId` (영문자, 숫자, `_`, `-`만 1~64자), `role` (`agent` 또는 `customer`) |
+| 클라이언트 → 서버 | `offer`, `answer` | `sdp` (SDP 문자열) |
+| 클라이언트 → 서버 | `candidate` | `candidate` (`RTCIceCandidateInit` 객체) |
 | 클라이언트 → 서버 | `leave` | 없음 |
 | 서버 → 클라이언트 | `joined` | `peerPresent` |
 | 서버 → 클라이언트 | `peer-joined`, `peer-left` | `role` |
 | 서버 → 클라이언트 | `offer`, `answer`, `candidate` | 상대가 보낸 내용 그대로 |
 | 서버 → 클라이언트 | `error` | `code` (`ROOM_FULL`, `ROLE_TAKEN`, `BAD_MESSAGE`) |
+
+### 메시지 규칙
+
+타입 정의의 원본은 `signaling/src/protocol.ts`이고, 아래 규칙은 `signaling/src/messages.test.ts`, `room.test.ts`, `server.test.ts`가 고정한다.
+
+- WebSocket 경로는 `/ws`다. 메시지는 텍스트 프레임 하나에 JSON 객체 하나이고, `type` 필드로 구분한다.
+- `roomId`는 정규식 `^[A-Za-z0-9_-]{1,64}$`를 만족해야 한다.
+- `candidate`의 `candidate` 필드는 문자열이어야 한다. `sdpMid`, `sdpMLineIndex`, `usernameFragment`는 없거나 null이어도 된다.
+- 서버는 검증을 통과한 메시지를 아는 필드만으로 다시 만들어 상대에게 넘긴다. 모르는 필드는 버린다.
+- `error`의 `code`는 다음과 같이 정한다.
+
+| 상황 | `code` |
+| --- | --- |
+| JSON이 아님, 모르는 `type`, 필드 형식 위반 | `BAD_MESSAGE` |
+| 방에 들어가지 않은 연결이 `offer`, `answer`, `candidate`를 보냄 | `BAD_MESSAGE` |
+| 이미 방에 있는 연결이 다시 `join`을 보냄 | `BAD_MESSAGE` |
+| 2명인 방에 `join` (role과 무관) | `ROOM_FULL` |
+| 1명인 방에 같은 role로 `join` | `ROLE_TAKEN` |
+
+- 만석 판정이 role 판정보다 먼저다.
+- 서버는 `error`를 보낸 뒤에도 연결을 끊지 않는다. 거절된 연결은 다른 방이나 다른 role로 다시 `join`할 수 있다.
+- 방에 혼자 있는 연결이 보낸 `offer`, `answer`, `candidate`는 에러 없이 버린다. 상대가 막 나간 순간에 생길 수 있는 정상 상황이다.
+- `leave`를 보내면 방에서만 나가고 연결은 유지된다. WebSocket이 끊기면 `leave`와 같게 처리한다. 방에 없는 연결의 `leave`는 무시한다.
+- 누군가 방에서 나가면 남은 상대에게 `peer-left`를 보낸다.
 
 ### 방 상태
 
@@ -51,7 +75,7 @@ Claude 앱의 Chat → Code 로컬 → Code 클라우드 → Code 로컬 → Cha
 
 | 서비스 | 포트 |
 | --- | --- |
-| signaling (HTTP, WebSocket, 웹 정적 파일) | 8080/tcp |
+| signaling (HTTP, WebSocket `/ws`, 웹 정적 파일) | 8080/tcp |
 | coturn | 3478/udp, 3478/tcp |
 
 ## 4. 저장소 구조
