@@ -1,0 +1,13 @@
+# 시그널링 서버(웹 정적 파일 포함)를 띄운다.
+#   docker compose up -d --build
+#   docker compose down
+services:
+  signaling:
+    build:
+      context: .
+      dockerfile: signaling/Dockerfile
+    init: true
+    ports:
+      # 호스트 8080이 이미 쓰이면 SIGNALING_PORT로 바꾼다.
+      - "${SIGNALING_PORT:-8080}:8080"
+    restart: unless-stopped
