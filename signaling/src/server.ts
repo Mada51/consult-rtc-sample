@@ -10,9 +10,14 @@ import { RoomManager } from './room.js';
 /** 시그널링 메시지 한 개의 최대 크기. SDP가 충분히 들어가는 값이다. */
 export const MAX_MESSAGE_BYTES = 64 * 1024;
 
+/** ping을 보내는 주기. 다음 주기까지 pong이 없으면 끊긴 연결로 본다. */
+export const DEFAULT_HEARTBEAT_MS = 30_000;
+
 export interface SignalingServerOptions extends HttpOptions {
   /** 입장, 퇴장 같은 이벤트를 남길 곳. 기본은 남기지 않는다. */
   log?: (line: string) => void;
+  /** ping 주기(ms). 기본은 DEFAULT_HEARTBEAT_MS, 0이면 보내지 않는다. */
+  heartbeatMs?: number;
 }
 
 export interface SignalingServer {
@@ -28,6 +33,8 @@ export function createSignalingServer(options: SignalingServerOptions): Signalin
   const log = options.log ?? (() => {});
   const rooms = new RoomManager();
   const sockets = new Map<string, WebSocket>();
+  /** 직전 ping 이후 pong을 보낸(또는 막 접속한) 소켓. */
+  const alive = new Set<WebSocket>();
   const httpServer = createServer(createRequestHandler(options));
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES });
 
@@ -99,14 +106,37 @@ export function createSignalingServer(options: SignalingServerOptions): Signalin
   wss.on('connection', (socket) => {
     const clientId = randomUUID();
     sockets.set(clientId, socket);
+    alive.add(socket);
+    socket.on('pong', () => alive.add(socket));
     socket.on('message', (data, isBinary) => handleMessage(clientId, data, isBinary));
     socket.on('close', () => {
       leave(clientId);
       sockets.delete(clientId);
+      alive.delete(socket);
     });
     // 크기 초과 같은 프로토콜 오류는 ws가 연결을 닫는다. 여기서는 프로세스가 죽지 않게만 한다.
     socket.on('error', (error) => log(`socket error: ${error.message}`));
   });
+
+  // 절전이나 네트워크 끊김처럼 FIN 없이 사라진 연결은 'close'가 오지 않는다.
+  // 그대로 두면 방에 남아 같은 role의 재입장이 ROLE_TAKEN으로 막히므로 직접 찾아 끊는다.
+  // ping은 유휴 연결을 닫는 프록시나 NAT 뒤에서 연결을 유지하는 역할도 한다.
+  const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
+  const heartbeat =
+    heartbeatMs > 0
+      ? setInterval(() => {
+          for (const socket of sockets.values()) {
+            if (!alive.has(socket)) {
+              log('heartbeat timeout');
+              socket.terminate();
+              continue;
+            }
+            alive.delete(socket);
+            socket.ping();
+          }
+        }, heartbeatMs)
+      : undefined;
+  heartbeat?.unref();
 
   httpServer.on('upgrade', (req, socket, head) => {
     let pathname: string | undefined;
@@ -116,7 +146,10 @@ export function createSignalingServer(options: SignalingServerOptions): Signalin
       pathname = undefined;
     }
     if (pathname !== WS_PATH) {
-      socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+      // 'upgrade' 뒤에는 Node가 이 소켓의 error 리스너를 떼어 낸다.
+      // 상대가 리셋하면 처리되지 않은 'error'로 프로세스가 죽으므로 직접 받아 둔다.
+      socket.on('error', () => {});
+      socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n', () => socket.destroy());
       return;
     }
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
@@ -136,6 +169,7 @@ export function createSignalingServer(options: SignalingServerOptions): Signalin
     },
     close() {
       return new Promise((resolve, reject) => {
+        clearInterval(heartbeat);
         for (const socket of sockets.values()) socket.terminate();
         wss.close();
         httpServer.close((error) => (error ? reject(error) : resolve()));

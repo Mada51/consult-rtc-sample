@@ -1,3 +1,4 @@
+import { connect as connectTcp } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import type { ServerMessage } from './protocol.js';
@@ -24,9 +25,9 @@ class TestClient {
     });
   }
 
-  static connect(url: string): Promise<TestClient> {
+  static connect(url: string, options: { autoPong?: boolean } = {}): Promise<TestClient> {
     return new Promise((resolve, reject) => {
-      const socket = new WebSocket(url);
+      const socket = new WebSocket(url, options);
       const client = new TestClient(socket);
       socket.once('open', () => resolve(client));
       socket.once('error', reject);
@@ -293,9 +294,105 @@ describe('시그널링 서버', () => {
     });
   });
 
+  describe('heartbeat', () => {
+    const HEARTBEAT_MS = 50;
+    let fast: SignalingServer;
+    let fastUrl: string;
+    let fastClients: TestClient[];
+
+    async function connectFast(options: { autoPong?: boolean } = {}): Promise<TestClient> {
+      const client = await TestClient.connect(fastUrl, options);
+      fastClients.push(client);
+      return client;
+    }
+
+    beforeEach(async () => {
+      fastClients = [];
+      fast = createSignalingServer({
+        turn: { host: undefined, port: 3478, username: undefined, password: undefined },
+        webRoot: undefined,
+        heartbeatMs: HEARTBEAT_MS,
+      });
+      fastUrl = `ws://127.0.0.1:${await fast.listen(0, '127.0.0.1')}/ws`;
+    });
+
+    afterEach(async () => {
+      for (const client of fastClients) client.socket.terminate();
+      await fast.close();
+    });
+
+    it('pong이 없는 연결은 끊고 상대에게 peer-left를 보낸다', async () => {
+      const agent = await connectFast();
+      agent.send({ type: 'join', roomId: 'room-1', role: 'agent' });
+      await agent.next();
+
+      // 절전이나 네트워크 끊김처럼 ping에 답하지 못하는 상대.
+      const customer = await connectFast({ autoPong: false });
+      const customerClosed = customer.closed();
+      customer.send({ type: 'join', roomId: 'room-1', role: 'customer' });
+      await customer.next();
+      expect(await agent.next()).toEqual({ type: 'peer-joined', role: 'customer' });
+
+      expect(await agent.next()).toEqual({ type: 'peer-left', role: 'customer' });
+      expect(fast.rooms.stateOf('room-1')).toBe('WAITING');
+      await customerClosed;
+
+      // 자리가 비었으므로 같은 role로 다시 들어올 수 있다.
+      const again = await connectFast();
+      again.send({ type: 'join', roomId: 'room-1', role: 'customer' });
+      expect(await again.next()).toEqual({ type: 'joined', peerPresent: true });
+    });
+
+    it('pong을 보내는 연결은 유지한다', async () => {
+      const agent = await connectFast();
+      agent.send({ type: 'join', roomId: 'room-1', role: 'agent' });
+      await agent.next();
+
+      await new Promise((resolve) => setTimeout(resolve, HEARTBEAT_MS * 6));
+      expect(agent.socket.readyState).toBe(WebSocket.OPEN);
+      expect(fast.rooms.stateOf('room-1')).toBe('WAITING');
+      await agent.expectQuiet();
+    });
+  });
+
   describe('접속 경로', () => {
     it('/ws가 아닌 경로의 WebSocket 접속은 거절한다', async () => {
       await expect(TestClient.connect(`ws://127.0.0.1:${port}/other`)).rejects.toThrow(/404/);
+    });
+
+    it('거절한 접속을 상대가 바로 리셋해도 서버가 죽지 않는다', async () => {
+      const uncaught: Error[] = [];
+      const onUncaught = (error: Error): void => {
+        uncaught.push(error);
+      };
+      process.on('uncaughtException', onUncaught);
+      try {
+        const request =
+          'GET /other HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n' +
+          'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n';
+        // 요청을 보낸 직후와 응답을 받은 직후, 두 시점에 RST로 끊는다.
+        for (const resetOn of ['write', 'data'] as const) {
+          await new Promise<void>((resolve) => {
+            const socket = connectTcp(port, '127.0.0.1', () => {
+              if (resetOn === 'write') {
+                socket.write(request, () => socket.resetAndDestroy());
+              } else {
+                socket.once('data', () => socket.resetAndDestroy());
+                socket.write(request);
+              }
+            });
+            socket.on('error', () => {});
+            socket.on('close', () => resolve());
+          });
+        }
+        // 서버 쪽 소켓이 리셋을 알아챌 시간을 준다.
+        await new Promise((resolve) => setTimeout(resolve, QUIET_MS));
+      } finally {
+        process.off('uncaughtException', onUncaught);
+      }
+
+      expect(uncaught.map((error) => error.message)).toEqual([]);
+      expect((await fetch(`http://127.0.0.1:${port}/healthz`)).status).toBe(200);
     });
 
     it('같은 포트에서 HTTP도 응답한다', async () => {
