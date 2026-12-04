@@ -41,7 +41,7 @@ Claude 앱의 Chat → Code 로컬 → Code 클라우드 → Code 로컬 → Cha
 | 서버 → 클라이언트 | `joined` | `peerPresent` |
 | 서버 → 클라이언트 | `peer-joined`, `peer-left` | `role` |
 | 서버 → 클라이언트 | `offer`, `answer`, `candidate` | 상대가 보낸 내용 그대로 |
-| 서버 → 클라이언트 | `error` | `code` (`ROOM_FULL`, `ROLE_TAKEN`, `BAD_MESSAGE`) |
+| 서버 → 클라이언트 | `error` | `code` (`BAD_MESSAGE`, `REPLACED`) |
 
 ### 메시지 규칙
 
@@ -58,11 +58,15 @@ Claude 앱의 Chat → Code 로컬 → Code 클라우드 → Code 로컬 → Cha
 | JSON이 아님, 모르는 `type`, 필드 형식 위반 | `BAD_MESSAGE` |
 | 방에 들어가지 않은 연결이 `offer`, `answer`, `candidate`를 보냄 | `BAD_MESSAGE` |
 | 이미 방에 있는 연결이 다시 `join`을 보냄 | `BAD_MESSAGE` |
-| 2명인 방에 `join` (role과 무관) | `ROOM_FULL` |
-| 1명인 방에 같은 role로 `join` | `ROLE_TAKEN` |
+| 같은 role의 다른 연결이 같은 방에 `join`해서 방에서 밀려남 | `REPLACED` |
 
-- 만석 판정이 role 판정보다 먼저다.
-- 서버는 `error`를 보낸 뒤에도 연결을 끊지 않는다. 거절된 연결은 다른 방이나 다른 role로 다시 `join`할 수 있다.
+- `join`한 방에 같은 role의 다른 연결이 있으면 거절하지 않고 그 연결을 방에서 빼고 새 연결을 넣는다(교체). 끊긴 연결을 heartbeat가 정리하기 전에 같은 사람이 다시 입장할 수 있게 하기 위해서다.
+  - 밀려난 연결에는 `error`(`REPLACED`)를 보낸다.
+  - 방에 상대가 있으면 상대에게 `peer-left`를 보낸 다음 `peer-joined`를 보낸다. 클라이언트는 이 순서로 받으면 예전 `RTCPeerConnection`을 닫고 새 연결로 다시 협상한다.
+  - 새 연결에는 평소처럼 `joined`(`peerPresent`)를 보낸다.
+  - 밀려난 연결은 방에 없는 연결이다. 그 뒤에 `leave`를 보내거나 끊겨도 새 연결은 방에 남고 상대에게 `peer-left`가 또 가지 않는다. `offer`, `answer`, `candidate`를 보내면 `BAD_MESSAGE`다.
+- role이 둘뿐이고 같은 role은 교체하므로 입장이 만석이나 role 중복으로 거절되는 일은 없다.
+- 서버는 `error`를 보낸 뒤에도 연결을 끊지 않는다. 거절되거나 밀려난 연결은 다시 `join`할 수 있다.
 - 방에 혼자 있는 연결이 보낸 `offer`, `answer`, `candidate`는 에러 없이 버린다. 상대가 막 나간 순간에 생길 수 있는 정상 상황이다.
 - `leave`를 보내면 방에서만 나가고 연결은 유지된다. WebSocket이 끊기면 `leave`와 같게 처리한다. 방에 없는 연결의 `leave`는 무시한다.
 - 누군가 방에서 나가면 남은 상대에게 `peer-left`를 보낸다.
@@ -70,7 +74,7 @@ Claude 앱의 Chat → Code 로컬 → Code 클라우드 → Code 로컬 → Cha
 
 ### 방 상태
 
-`EMPTY` → `WAITING`(1명) → `ACTIVE`(2명). 퇴장하면 역방향으로 돌아간다. 2단계에서는 같은 role의 중복 입장을 `ROLE_TAKEN`으로 거절하고, 재접속 처리는 C1에서 넣는다.
+`EMPTY` → `WAITING`(1명) → `ACTIVE`(2명). 퇴장하면 역방향으로 돌아간다. 한 방에 role마다 한 명이다. 같은 role로 입장하면 기존 연결을 교체하므로 인원수와 상태는 그대로다.
 
 ### 포트
 

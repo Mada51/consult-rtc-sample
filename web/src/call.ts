@@ -26,9 +26,8 @@ export interface CallListener {
 }
 
 const ERROR_TEXT: Record<ErrorCode, string> = {
-  ROOM_FULL: '방이 가득 찼다',
-  ROLE_TAKEN: '같은 역할이 이미 방에 있다',
   BAD_MESSAGE: '서버가 메시지를 거절했다',
+  REPLACED: '같은 역할의 다른 연결이 입장해 방에서 나왔다',
 };
 
 /** 상대와 협상을 시작한 뒤 이 시간 안에 연결되지 않으면 실패로 본다. */
