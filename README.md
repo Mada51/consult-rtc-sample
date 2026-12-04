@@ -18,7 +18,7 @@
 | Chromium | Playwright가 내려받는 것 | E2E |
 
 - **Windows**: WSL2 Ubuntu 안에서 작업하고, Docker Desktop의 WSL 통합을 켠다. `docker compose version`이 WSL에서 동작해야 한다.
-- **포트**: 8080/tcp(signaling), 3478/udp와 3478/tcp(coturn)가 비어 있어야 한다. 둘 다 `127.0.0.1`에만 열려서 같은 PC에서만 접속된다.
+- **포트**: 8080/tcp(signaling), 3478/udp와 3478/tcp(coturn)가 비어 있어야 한다. 기본은 둘 다 `127.0.0.1`에만 열려서 같은 PC에서만 접속된다. 여는 주소는 `BIND_ADDRESS`로 바꾼다.
 
 ### E2E용 브라우저
 
@@ -90,6 +90,16 @@ cp .env.example .env
 | `TURN_USERNAME`, `TURN_PASSWORD` | `.env.example` 참고 | TURN 고정 계정. signaling과 coturn이 함께 쓴다. 사용자 이름에는 `:`을 쓸 수 없다 |
 | `TURN_HOST` | 비어 있음 | 브라우저가 TURN에 접속할 호스트. 비우면 페이지를 연 주소의 호스트를 쓴다 |
 | `SIGNALING_PORT` | `8080` | 호스트 쪽 signaling 포트. `.env`나 셸 환경변수로 준다. 바꾸면 E2E에 `E2E_BASE_URL`도 맞춰 준다 |
+| `BIND_ADDRESS` | `127.0.0.1` | 호스트에서 8080과 3478을 여는 주소. `.env`나 셸 환경변수로 준다. `0.0.0.0`이면 모든 인터페이스에 연다 |
+
+`BIND_ADDRESS`는 LAN 주소로 TURN을 시험할 때만 바꾼다. 인증이 없고 TURN 계정이 저장소에 공개되어 있어, 열어 둔 동안에는 그 주소에 닿는 누구나 방에 들어오고 coturn을 중계기로 쓸 수 있다. 믿을 수 있는 망에서만 쓰고 끝나면 되돌린다. `.env`에 아래처럼 적고 스택을 다시 띄운다. `TURN_HOST`는 셸 환경변수로 주면 컨테이너에 전달되지 않으니 `.env`에 적는다.
+
+```
+BIND_ADDRESS=0.0.0.0
+TURN_HOST=192.168.0.10
+```
+
+`TURN_HOST`에는 이 PC의 LAN 주소를 적는다. 이때도 페이지는 `http://localhost:8080`으로 연다. 브라우저는 `localhost`나 https가 아닌 주소에서 카메라를 열지 않는다. `TURN_HOST`를 주면 `/config`가 TURN 주소만 LAN 주소로 내려 준다.
 
 ### Docker 없이 실행
 
@@ -161,5 +171,5 @@ GitHub Actions(`.github/workflows/ci.yml`)가 main 대상 PR과 main push마다 
 - **Windows Chrome에서 TURN 경로는 확인하지 않았다.** WSL 안의 헤드리스 Chromium에서는 `localhost:3478`로 relay 연결이 됐다. 4단계에서 확인한다.
 - **TURN 계정이 고정이다.** `/config`가 계정을 그대로 내려 준다. 개발용이며, 단기 자격증명은 C3에서 넣는다.
 - **재접속이 없다.** 시그널링 연결이 끊기거나, 상대와의 연결이 실패하거나, 30초 안에 연결되지 않으면 오류를 보여 주고 방에서 나간다. 다시 입장해야 한다. 같은 역할의 중복 입장은 `ROLE_TAKEN`으로 거절한다. 서버는 30초마다 ping을 보내 응답 없는 연결을 정리한다(최대 60초). 재접속은 C1에서 넣는다.
-- **같은 PC에서만 접속된다.** 인증과 TLS가 없고 TURN 계정이 저장소에 공개되어 있어, compose가 포트를 `127.0.0.1`에만 연다. 다른 기기에서 쓰려면 포트 바인딩과 함께 인증, https, coturn의 `denied-peer-ip` 설정이 필요하다.
+- **같은 PC에서만 접속된다.** 인증과 TLS가 없고 TURN 계정이 저장소에 공개되어 있어, compose가 기본으로 포트를 `127.0.0.1`에만 연다. `BIND_ADDRESS`로 열 수는 있지만 시험용이다. 다른 기기에서 실제로 쓰려면 인증, https, coturn의 `denied-peer-ip` 설정이 필요하다.
 - **1:1 통화만 된다.** SFU, 녹화, 모바일, 다자 통화, 운영 배포는 범위 밖이다.
