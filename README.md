@@ -18,7 +18,7 @@
 | Chromium | Playwright가 내려받는 것 | E2E |
 
 - **Windows**: WSL2 Ubuntu 안에서 작업하고, Docker Desktop의 WSL 통합을 켠다. `docker compose version`이 WSL에서 동작해야 한다.
-- **포트**: 8080/tcp(signaling), 3478/udp와 3478/tcp(coturn)가 비어 있어야 한다.
+- **포트**: 8080/tcp(signaling), 3478/udp와 3478/tcp(coturn)가 비어 있어야 한다. 둘 다 `127.0.0.1`에만 열려서 같은 PC에서만 접속된다.
 
 ### E2E용 브라우저
 
@@ -61,7 +61,7 @@ docker compose up -d --build
 - 상담원: <http://localhost:8080/?room=demo&role=agent>
 - 고객: <http://localhost:8080/?room=demo&role=customer>
 
-양쪽의 **연결** 값이 `connected`가 되고 상대 영상이 보이면 통화가 된 것이다. 같은 PC에서 탭 두 개로 열면 스피커 소리가 마이크로 다시 들어가 하울링이 날 수 있으니 음량을 낮춘다.
+양쪽의 **연결** 값이 `connected`가 되고 상대 영상이 보이면 통화가 된 것이다. 카메라나 마이크 중 하나가 없으면 있는 것만으로 입장하고, 화면에 그 사실을 알린다. 같은 PC에서 탭 두 개로 열면 스피커 소리가 마이크로 다시 들어가 하울링이 날 수 있으니 음량을 낮춘다.
 
 끝나면 스택을 내린다.
 
@@ -87,7 +87,7 @@ cp .env.example .env
 
 | 변수 | 기본값 | 뜻 |
 | --- | --- | --- |
-| `TURN_USERNAME`, `TURN_PASSWORD` | `.env.example` 참고 | TURN 고정 계정. signaling과 coturn이 함께 쓴다 |
+| `TURN_USERNAME`, `TURN_PASSWORD` | `.env.example` 참고 | TURN 고정 계정. signaling과 coturn이 함께 쓴다. 사용자 이름에는 `:`을 쓸 수 없다 |
 | `TURN_HOST` | 비어 있음 | 브라우저가 TURN에 접속할 호스트. 비우면 페이지를 연 주소의 호스트를 쓴다 |
 | `SIGNALING_PORT` | `8080` | 호스트 쪽 signaling 포트. `.env`나 셸 환경변수로 준다. 바꾸면 E2E에 `E2E_BASE_URL`도 맞춰 준다 |
 
@@ -138,6 +138,7 @@ E2E는 가짜 카메라와 마이크를 쓰는 Chromium에서 페이지 두 개�
 - 양쪽 `RTCPeerConnection`의 `connectionState`가 `connected`
 - 양쪽이 받은 영상의 `framesDecoded`가 0보다 큼
 - 같은 역할로 다시 입장하면 `ROLE_TAKEN`으로 거절됨
+- 한쪽에 마이크가 없어도 통화가 되고, 마이크가 없는 쪽도 상대의 소리를 받음
 
 실패하면 양쪽의 화면 상태, 연결 상태, 콘솔 기록, trace가 보고서에 붙는다. 보고서는 아래 명령으로 연다.
 
@@ -159,6 +160,6 @@ GitHub Actions(`.github/workflows/ci.yml`)가 main 대상 PR과 main push마다 
 - **relay 주소가 컨테이너 내부 주소라 양쪽 모두 relay인 경로만 동작한다.** coturn에 `external-ip`를 두지 않았고 relay 포트(49160~49200/udp)도 호스트에 열지 않았다. `?relay=1`을 양쪽에 붙이면 같은 coturn 안에서 이어지지만, 한쪽만 relay를 쓰는 경로는 연결되지 않는다.
 - **Windows Chrome에서 TURN 경로는 확인하지 않았다.** WSL 안의 헤드리스 Chromium에서는 `localhost:3478`로 relay 연결이 됐다. 4단계에서 확인한다.
 - **TURN 계정이 고정이다.** `/config`가 계정을 그대로 내려 준다. 개발용이며, 단기 자격증명은 C3에서 넣는다.
-- **재접속이 없다.** 연결이 끊기면 다시 입장해야 하고, 같은 역할의 중복 입장은 `ROLE_TAKEN`으로 거절한다. 재접속과 유휴 방 정리는 C1에서 넣는다.
-- **인증과 TLS가 없다.** 방 이름을 알면 누구나 들어온다. 브라우저는 `localhost`나 https가 아닌 주소에서 카메라를 열지 않으므로, 다른 기기에서 IP 주소로 접속하면 통화가 되지 않는다.
+- **재접속이 없다.** 시그널링 연결이 끊기거나, 상대와의 연결이 실패하거나, 30초 안에 연결되지 않으면 오류를 보여 주고 방에서 나간다. 다시 입장해야 한다. 같은 역할의 중복 입장은 `ROLE_TAKEN`으로 거절한다. 서버는 30초마다 ping을 보내 응답 없는 연결을 정리한다(최대 60초). 재접속은 C1에서 넣는다.
+- **같은 PC에서만 접속된다.** 인증과 TLS가 없고 TURN 계정이 저장소에 공개되어 있어, compose가 포트를 `127.0.0.1`에만 연다. 다른 기기에서 쓰려면 포트 바인딩과 함께 인증, https, coturn의 `denied-peer-ip` 설정이 필요하다.
 - **1:1 통화만 된다.** SFU, 녹화, 모바일, 다자 통화, 운영 배포는 범위 밖이다.
