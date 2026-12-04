@@ -108,7 +108,7 @@ consult-rtc-sample/
 | 단위 테스트 | `npm test` | 방 상태머신, 메시지 검증 등 순수 로직 테스트 전부 통과 |
 | E2E | `npm run e2e` | 페이지 2개가 같은 방에 agent, customer로 입장해 양쪽 `connectionState`가 `connected`가 되고, 수신 비디오의 `framesDecoded`가 0보다 큼 |
 
-- E2E는 `docker compose up`으로 띄운 스택을 대상으로 한다.
+- E2E는 `docker compose up`으로 띄운 스택을 대상으로 한다. 클라우드 세션에서는 같은 스택을 `scripts/cloud-stack-up.sh`로 띄운다(H1).
 - 브라우저에는 `--use-fake-device-for-media-stream`, `--use-fake-ui-for-media-stream` 플래그를 준다.
 - 환경변수 `CHROME_PATH`가 있으면 그 실행 파일을 쓰고, 없으면 Playwright가 내려받은 Chromium을 쓴다. 클라우드 VM에는 Chrome이 설치되어 있고 이 변수로 경로를 준다. 거기서는 Playwright 브라우저 내려받기가 막혀 있을 수 있다.
 - 주소에 `?relay=1`을 붙이면 `iceTransportPolicy: 'relay'`로 TURN을 강제한다. 스택 한 대 안의 relay 경로와 coturn 인증은 `npm run e2e`의 `e2e/tests/relay.spec.ts`가 CI와 클라우드에서도 확인한다(C3). LAN이나 외부 주소를 거치는 relay 경로만 4단계(로컬)에 남는다.
@@ -317,6 +317,33 @@ consult-rtc-sample/
 - 범위 밖: 클라우드 환경 자체의 설정(setup script, 환경변수). 필요하다고 판단하면 고치지 말고 보고에 권장 내용만 적는다.
 - 끝나면 브랜치를 push하고 main 대상으로 PR을 연다. PR 설명에는 작업 ID(H1), 검증 결과, 이 환경에서 확인하지 못한 것을 적는다. 병합은 하지 않는다. PR을 연 뒤에는 CI 결과와 리뷰 코멘트를 지켜보다가 실패하면 고친다.
 
+##### 구현하며 정한 것 (A)
+
+- CA는 BuildKit secret(`proxy_ca`)으로 넘긴다. `signaling/Dockerfile`의 `npm ci` 두 곳이 `RUN --mount=type=secret,id=proxy_ca`로 받아, 파일이 있을 때만 그 명령 안에서 `NODE_EXTRA_CA_CERTS`로 쓴다. secret은 레이어에 남지 않고 `ENV`도 쓰지 않으므로 최종 이미지에 CA 파일과 변수가 없다. secret을 넘기지 않으면(로컬, CI) 전과 같이 `npm ci`만 실행한다.
+- secret을 넘기는 설정은 `docker-compose.cloud.yml`에만 둔다. `docker-compose.yml`은 고치지 않았다. override는 CA 경로(`CLOUD_PROXY_CA`)가 없으면 오류로 끝나게 해서, 스크립트 없이 잘못 쓰는 일을 막는다.
+- `scripts/cloud-stack-up.sh`가 하는 일과 순서: Docker 데몬 확인(꺼져 있으면 띄우고 최대 30초 기다림) → CA 파일 고르기(없으면 override 없이 진행) → 없는 이미지만 받기 → 빌드 → `up -d` → `/healthz` 200 대기(최대 60초) → coturn이 떠 있는지 확인.
+- 다시 시도하는 것은 출력에 429(`toomanyrequests`)가 있는 실패뿐이다. 기본은 30초 간격으로 6번이다. 빌드 오류나 프록시의 403 같은 실패는 다시 해도 같으므로 바로 끝낸다. 이미 받은 이미지는 레지스트리에 다시 묻지 않는다.
+- 확인한 것(클라우드 세션): 데몬이 꺼진 상태에서 한 번 실행해 스택이 뜨고 `/healthz`가 200. 다시 실행하면 캐시로 1초쯤에 끝남. 최종 이미지의 환경변수에 CA 관련 값이 없고 파일 시스템에 인증서 파일과 `/run/secrets`가 없음. 그 스택에서 E2E 9건 통과. 기본 compose 빌드(secret 없음)는 CI가 확인한다.
+- 확인하지 못한 것: 429를 실제로 받았을 때의 재시도. 작업하는 동안 Docker Hub가 429를 주지 않았다.
+
+##### 결과 (B): 원인을 확인하지 못해 고치지 않았다
+
+재현 절차는 `scripts/e2e-cold-start-loop.sh`에 있다. 스택을 내리고, 올리고, `/healthz`를 확인한 뒤 곧바로 E2E를 돌리며, 회차마다 `ip monitor`로 주소와 링크 변화를 기록한다.
+
+| 시도 | 결과 |
+| --- | --- |
+| 자연 재현. 클라우드 세션에서 "내린다 → 올린다 → 첫 통화 테스트"를 20번 | 실패 0번. 주소 변화는 회차마다 1건(compose 네트워크 브리지의 IPv4 주소)이고 모두 E2E 시작 0.5~1.6초 전이었다. E2E가 도는 동안의 변화는 없었다 |
+| 주입 1. 연결이 맺어지지 않고 멈추는 포트(SYN을 버리게 한 `127.0.0.1`의 포트)로 이동하는 동안, 시험용 브리지에 주소를 0.5초마다 붙였다 뗌 | 5번 중 5번 `page.goto: net::ERR_NETWORK_CHANGED`. 변화를 만들지 않으면 30초 시간 초과였다. 오류의 기전은 이것이다. Chrome은 호스트의 주소가 바뀌면 맺는 중인 연결을 끊는다 |
+| 주입 2. 같은 브라우저에서 `http://localhost:8080/`으로 200번씩 두 차례 이동하는 동안 주소 변화를 초당 270번쯤, 370번쯤 만듦(Chrome net-log의 통지 수로 확인) | `page.goto` 실패는 400번 중 0번. 둘째 차례의 net-log에서는 JS와 CSS 요청 400건 중 13건이 `ERR_NETWORK_CHANGED`로 끝났고, 문서 요청 200건은 0건이었다 |
+| 주입 3. 주소 변화를 초당 270번쯤 만들면서 첫 통화 테스트를 새 브라우저로 20번 | 실패 0번 |
+
+- CI에서 난 것과 같은 실패(첫 `page.goto`의 `ERR_NETWORK_CHANGED`)는 실제 E2E 경로에서 한 번도 나오지 않았다. localhost로의 연결은 대개 1ms 안에 맺어져서(net-log의 연결 구간 중앙값이 1ms 이하, 최대 5ms), 주소 변화가 그 사이에 떨어지기 어렵다. 초당 수백 번을 만들어도 문서 요청은 맞지 않았다.
+- 그래서 "compose up 직후의 주소 변화 한두 건이 첫 이동과 겹쳤다"는 추정은 이 결과만으로는 설명이 부족하다. 러너에서 첫 이동의 연결 구간이 훨씬 길었거나, 주소 변화가 훨씬 많았거나, 다른 원인이다. 어느 쪽인지 확인하지 못했다.
+- 이 클라우드 VM은 커널에 IPv6가 없다. 러너는 IPv6가 있어서 컨테이너의 veth에 link-local 주소가 중복 검사 뒤 1~2초 늦게 붙을 수 있는데, 그 변화는 여기서 생기지 않는다. 러너의 조건을 이 환경에서 그대로 만들 수 없다.
+- 주입 2에서 맞은 것은 하위 자원이었다. 변화가 실제 원인이라면 `page.goto`만 다시 시도해서는 부족하고(자원, `/config`, WebSocket도 맞는다), 변화가 가라앉은 뒤에 E2E를 시작하는 쪽이 맞는 수정이다. 원인을 확인하면 이 방향으로 고친다.
+- 대신 한 것: CI가 스택 기동부터 E2E가 끝날 때까지 `ip monitor`를 기록해 출력한다. 같은 실패가 다시 생기면 그 순간의 변화를 볼 수 있다.
+- 실험을 준비하다 변화 발생기가 여러 개 겹쳐 돈 상태(빈도를 재지 않음)에서 첫 통화 테스트 20번 중 4번이 실패했다. 모두 `signaling-state`가 넘어가지 않는 실패였고 `page.goto`의 오류는 아니었다. 조건을 통제하지 않은 관찰이라 위 표에 넣지 않았다.
+
 ### 5단계: Chat
 
 | ID | 작업 | 완료 기준 |
@@ -336,4 +363,5 @@ consult-rtc-sample/
 | 클라우드 세션의 의존성 설치 방식 (SessionStart 훅 또는 환경 setup script) | 3단계 |
 | 클라우드 VM 안에서 E2E의 미디어 연결이 실제로 통과하는지 | 3단계 |
 | WSL2와 Docker Desktop 환경에서 Windows Chrome이 coturn에 닿는 경로. 2단계에서 WSL 안의 헤드리스 Chromium은 `localhost:3478`로 relay 연결이 됐고, Windows Chrome은 확인하지 않았다 | 4단계 (I2, I3) |
+| CI 러너에서 E2E 첫 이동이 `net::ERR_NETWORK_CHANGED`로 실패한 원인. 클라우드 세션에서는 재현되지 않았다(H1-B). CI의 "네트워크 변화 기록 출력" 단계에 기록이 남는다 | 같은 실패가 다시 생길 때 |
 | 한쪽만 relay인 경로를 지원할지. 지금은 coturn에 `external-ip`가 없어 relay 주소가 컨테이너 내부 주소라서 양쪽 모두 relay인 경로(`?relay=1`)만 동작한다. I2는 이 경로로 검증할 수 있다. 지원하려면 `external-ip` 설정과 relay 포트(49160~49200/udp) 공개가 필요하다 | 4단계 (I2) |

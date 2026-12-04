@@ -298,9 +298,42 @@ npm exec --workspace e2e -- playwright show-report
 | `CHROME_PATH` | 이 실행 파일로 E2E를 돌린다. 없으면 Playwright Chromium을 쓴다 |
 | `E2E_BASE_URL` | E2E가 붙을 주소. 기본은 `http://localhost:8080` |
 
+### 클라우드 세션에서 실행
+
+Claude Code 클라우드 세션에서는 `docker compose up -d --build`가 그대로는 되지 않는다. Docker 데몬이 꺼져 있고, Docker Hub가 가끔 429를 주고, 이미지 빌드 안의 `npm ci`가 세션 프록시의 CA를 몰라 `SELF_SIGNED_CERT_IN_CHAIN`으로 실패한다. 아래 스크립트가 이 셋을 처리하고 `/healthz`가 200이 될 때까지 기다린다. 여러 번 실행해도 된다.
+
+```bash
+scripts/cloud-stack-up.sh
+```
+
+```bash
+npm run e2e
+```
+
+```bash
+docker compose down
+```
+
+- CA 묶음은 `docker-compose.cloud.yml`이 BuildKit secret으로 넘기고, `signaling/Dockerfile`은 `npm ci`를 실행하는 동안에만 쓴다. 최종 이미지에는 CA 파일도 `NODE_EXTRA_CA_CERTS`도 남지 않는다. secret을 넘기지 않는 로컬과 CI의 빌드는 `npm ci`만 실행한다.
+- CA 파일은 `CLOUD_PROXY_CA`, 없으면 `NODE_EXTRA_CA_CERTS`, 그것도 없으면 `~/.ccr/ca-bundle.crt`에서 찾는다. 파일이 없으면 기본 compose 파일만으로 띄운다.
+- 429를 받으면 30초 간격으로 6번까지 시도한다. `CLOUD_RETRY_INTERVAL`, `CLOUD_RETRY_ATTEMPTS`로 바꾼다. 그 밖의 실패는 다시 시도하지 않는다.
+- 브라우저는 세션에 미리 설정된 `CHROME_PATH`(`/usr/bin/google-chrome`)를 쓴다. Playwright Chromium을 내려받지 않는다.
+
+### 스택 기동 직후의 E2E 반복
+
+스택을 띄운 직후에만 가끔 생기는 실패를 재현할 때 쓴다. "스택을 내린다 → 올린다 → 곧바로 E2E"를 되풀이하고 실패한 횟수를 센다. 회차마다 호스트의 주소가 바뀐 시각을 E2E 시작 기준(초)으로 함께 보여 준다. 이 기록에는 `ip` 명령(iproute2)이 필요하고, 없으면 기록 없이 돈다.
+
+```bash
+scripts/e2e-cold-start-loop.sh 20
+```
+
+횟수 뒤에 Playwright 인자를 주면 그 테스트만 돌린다. 기본은 `tests/call.spec.ts`다. 클라우드 세션에서는 `STACK_UP_CMD=scripts/cloud-stack-up.sh`를 앞에 붙인다.
+
 ### CI
 
 GitHub Actions(`.github/workflows/ci.yml`)가 main 대상 PR과 main push마다 `npm ci`, `npm run typecheck`, `npm test`, `docker compose up -d --build`, `npm run e2e`를 실행한다. 실패하면 Playwright 보고서와 trace가 `playwright-report` 아티팩트로 올라간다.
+
+스택 기동부터 E2E가 끝날 때까지 러너의 주소와 링크 변화(`ip monitor`)를 기록해 "네트워크 변화 기록 출력" 단계에 남긴다. E2E의 첫 페이지 이동이 `net::ERR_NETWORK_CHANGED`로 실패한 적이 있어서다(알려진 제한 참고). 같은 실패가 다시 생기면 이 기록의 시각을 E2E 단계 로그의 시각과 맞춰 본다.
 
 ## 알려진 제한
 
@@ -311,4 +344,5 @@ GitHub Actions(`.github/workflows/ci.yml`)가 main 대상 PR과 main push마다 
 - **자동 재접속이 없다.** 시그널링 연결이 끊기거나, 상대와의 연결이 실패하거나, 30초 안에 연결되지 않으면 오류를 보여 주고 방에서 나간다. 사용자가 다시 입장해야 한다. 서버는 30초마다 ping을 보내 응답 없는 연결을 정리하는데(최대 60초), 그 전에 같은 역할로 다시 입장해도 된다. 예전 연결은 방에서 밀려나고 상대는 새 연결과 다시 협상한다.
 - **방 이름을 아는 사람은 상대를 밀어낼 수 있다.** 인증이 없어서 같은 방에 같은 역할로 입장하면 누구든 먼저 있던 연결을 대신한다. 밀려난 쪽은 `REPLACED` 오류를 보고 방에서 나간다. 이 샘플에서는 받아들인다.
 - **같은 PC에서만 접속된다.** 인증과 TLS가 없고 개발용 `TURN_SECRET`이 저장소에 공개되어 있어, compose가 기본으로 포트를 `127.0.0.1`에만 연다. `BIND_ADDRESS`로 열 수는 있지만 시험용이다. 다른 기기에서 실제로 쓰려면 인증, https, coturn의 `denied-peer-ip` 설정이 필요하다.
+- **스택을 띄운 직후의 E2E 첫 페이지 이동이 드물게 `net::ERR_NETWORK_CHANGED`로 실패할 수 있다.** main의 CI에서 한 번 있었고 다시 실행하면 통과했다. Chrome은 호스트의 주소가 바뀌면 맺는 중인 연결을 이 오류로 끊는다. 러너에서 그 순간에 무엇이 바뀌었는지는 확인하지 못했고, 클라우드 세션에서는 재현되지 않아 고치지 않았다(PLAN의 H1-B). CI가 주소 변화를 기록하므로 다시 생기면 그 기록을 본다. 재현은 `scripts/e2e-cold-start-loop.sh`로 한다.
 - **1:1 통화만 된다.** SFU, 녹화, 모바일, 다자 통화, 운영 배포는 범위 밖이다.
