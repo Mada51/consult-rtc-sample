@@ -344,27 +344,7 @@ describe('시그널링 서버', () => {
       expect(server.rooms.stateOf('room-1')).toBe('ACTIVE');
     });
 
-    it('밀려난 연결의 소켓이 닫혀도 새 연결은 방에 남고 상대는 peer-left를 또 받지 않는다', async () => {
-      const { agent, customer } = await activeRoom();
-      const second = await rejoin('agent');
-      await second.next();
-      await agent.next();
-      await customer.next();
-      await customer.next();
-
-      const closed = agent.closed();
-      agent.close();
-      await closed;
-      await customer.expectQuiet();
-      await second.expectQuiet();
-      expect(server.rooms.stateOf('room-1')).toBe('ACTIVE');
-
-      // 방은 여전히 새 연결과 상대를 잇는다.
-      second.send({ type: 'offer', sdp: 'offer-sdp' });
-      expect(await customer.next()).toEqual({ type: 'offer', sdp: 'offer-sdp' });
-    });
-
-    it('혼자 있던 방에서 밀려난 연결이 닫혀도 방은 없어지지 않는다', async () => {
+    it('혼자 있던 방에서 밀려난 연결이 leave를 보내도 방은 그대로다', async () => {
       const agent = await connect();
       agent.send({ type: 'join', roomId: 'room-1', role: 'agent' });
       await agent.next();
@@ -372,17 +352,73 @@ describe('시그널링 서버', () => {
       await second.next();
       await agent.next();
 
-      const closed = agent.closed();
-      agent.close();
-      await closed;
+      agent.send({ type: 'leave' });
       await second.expectQuiet();
+      await agent.expectQuiet();
       expect(server.rooms.stateOf('room-1')).toBe('WAITING');
-
-      const customer = await connect();
-      customer.send({ type: 'join', roomId: 'room-1', role: 'customer' });
-      expect(await customer.next()).toEqual({ type: 'joined', peerPresent: true });
-      expect(await second.next()).toEqual({ type: 'peer-joined', role: 'customer' });
+      expect(server.rooms.roomCount).toBe(1);
     });
+
+    // close는 정상 종료, terminate는 닫는 인사 없이 끊긴 경우다.
+    for (const how of ['close', 'terminate'] as const) {
+      /** 밀려난 연결을 끊고 서버가 알아챌 때까지 기다린다. */
+      async function drop(client: TestClient): Promise<void> {
+        const closed = client.closed();
+        if (how === 'close') client.close();
+        else client.socket.terminate();
+        await closed;
+      }
+
+      it(`밀려난 연결이 닫혀도(${how}) 상대는 peer-left를 또 받지 않고 새 연결과의 중계가 계속된다`, async () => {
+        const { agent, customer } = await activeRoom();
+        const second = await rejoin('agent');
+        await second.next();
+        await agent.next();
+        await customer.next();
+        await customer.next();
+
+        await drop(agent);
+        await customer.expectQuiet();
+        await second.expectQuiet();
+        expect(server.rooms.stateOf('room-1')).toBe('ACTIVE');
+
+        // 방은 여전히 새 연결과 상대를 잇는다. 양쪽 방향 모두 확인한다.
+        customer.send({ type: 'offer', sdp: 'offer-sdp' });
+        expect(await second.next()).toEqual({ type: 'offer', sdp: 'offer-sdp' });
+        second.send({ type: 'answer', sdp: 'answer-sdp' });
+        expect(await customer.next()).toEqual({ type: 'answer', sdp: 'answer-sdp' });
+        customer.send({ type: 'candidate', candidate });
+        expect(await second.next()).toEqual({ type: 'candidate', candidate });
+        second.send({ type: 'candidate', candidate });
+        expect(await customer.next()).toEqual({ type: 'candidate', candidate });
+        await customer.expectQuiet();
+        await second.expectQuiet();
+      });
+
+      it(`혼자 있던 방에서 밀려난 연결이 닫혀도(${how}) 방은 남고, 그 뒤에 들어온 상대가 새 연결과 짝이 된다`, async () => {
+        const agent = await connect();
+        agent.send({ type: 'join', roomId: 'room-1', role: 'agent' });
+        await agent.next();
+        const second = await rejoin('agent');
+        await second.next();
+        await agent.next();
+
+        await drop(agent);
+        await second.expectQuiet();
+        expect(server.rooms.stateOf('room-1')).toBe('WAITING');
+
+        const customer = await connect();
+        customer.send({ type: 'join', roomId: 'room-1', role: 'customer' });
+        expect(await customer.next()).toEqual({ type: 'joined', peerPresent: true });
+        expect(await second.next()).toEqual({ type: 'peer-joined', role: 'customer' });
+        expect(server.rooms.stateOf('room-1')).toBe('ACTIVE');
+
+        second.send({ type: 'offer', sdp: 'offer-sdp' });
+        expect(await customer.next()).toEqual({ type: 'offer', sdp: 'offer-sdp' });
+        customer.send({ type: 'answer', sdp: 'answer-sdp' });
+        expect(await second.next()).toEqual({ type: 'answer', sdp: 'answer-sdp' });
+      });
+    }
 
     it('밀려난 연결은 연결을 유지한 채 다시 join할 수 있다', async () => {
       const agent = await connect();
