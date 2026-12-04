@@ -13,6 +13,7 @@ export class Ui {
   readonly roleSelect = byId<HTMLSelectElement>('role-select');
   readonly joinButton = byId<HTMLButtonElement>('join-button');
   readonly leaveButton = byId<HTMLButtonElement>('leave-button');
+  readonly statsDownloadButton = byId<HTMLButtonElement>('stats-download');
 
   private readonly signalingState = byId('signaling-state');
   private readonly connectionState = byId('connection-state');
@@ -44,6 +45,22 @@ export class Ui {
   setError(message: string | null): void {
     this.errorMessage.textContent = message ?? '';
     this.errorMessage.hidden = message === null;
+  }
+
+  /** 품질 지표 측정값이 하나라도 있을 때만 내려받기 버튼을 누를 수 있다. */
+  setStatsAvailable(available: boolean): void {
+    this.statsDownloadButton.disabled = !available;
+  }
+
+  /** 값을 JSON 파일로 내려받게 한다. */
+  downloadJson(fileName: string, value: unknown): void {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    link.click();
+    // 바로 해제하면 내려받기가 시작되기 전에 주소가 사라지는 브라우저가 있다.
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   setLocalStream(stream: MediaStream | null): void {
