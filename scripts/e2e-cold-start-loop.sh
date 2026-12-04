@@ -8,9 +8,11 @@
 #   scripts/e2e-cold-start-loop.sh 5 tests/relay.spec.ts
 #   STACK_UP_CMD=scripts/cloud-stack-up.sh scripts/e2e-cold-start-loop.sh   # 클라우드 세션
 #
-# 회차마다 스택을 올리기 전부터 E2E가 끝날 때까지 호스트의 주소와 링크 변화(ip monitor)를
-# 기록하고, 주소가 바뀐 시각을 E2E 시작 기준으로 결과 옆에 보여 준다. ip 명령(iproute2)이
-# 없으면 기록 없이 돈다. 끝나면 스택은 떠 있는 채로 둔다.
+# 회차마다 결과 옆에 두 가지를 E2E 시작 기준의 초로 보여 준다.
+#   첫 이동    첫 page.goto가 시작된 시각(Playwright의 pw:api 로그)
+#   주소 변화  호스트의 주소가 바뀐 시각(ip monitor). ip 명령(iproute2)이 없으면 비운다.
+# Chrome은 주소 변화를 받으면 맺는 중인 연결을 net::ERR_NETWORK_CHANGED로 끊는다. 주소 변화가
+# 첫 이동과 같은 때에 있었는지를 이 두 값으로 본다. 끝나면 스택은 떠 있는 채로 둔다.
 # 한 번이라도 실패하면 1로 끝난다.
 #
 # 환경변수(모두 선택):
@@ -40,19 +42,39 @@ mkdir -p "$out"
 have_ip=0
 if command -v ip >/dev/null 2>&1; then have_ip=1; fi
 
-now() { date +%s.%N; }
+# 표준 입력의 줄마다 받은 시각(Unix 초)을 앞에 붙인다.
+stamp() {
+  local line
+  while IFS= read -r line; do printf '%s %s\n' "$EPOCHREALTIME" "$line"; done
+}
 
 # ip monitor 기록에서 주소 변화가 생긴 시각을 주어진 시각(Unix 초) 기준의 초로 늘어놓는다.
-# 음수는 그 시각보다 앞, 양수는 뒤다. Chrome은 주소 변화를 받으면 맺는 중인 연결을
-# ERR_NETWORK_CHANGED로 끊으므로, 양수인 값이 있으면 E2E가 도는 동안 변화가 있었던 것이다.
+# 음수는 그 시각보다 앞, 양수는 뒤다.
 address_change_offsets() {
-  local log="$1" since="$2" line stamp
+  local log="$1" since="$2" line at
   while IFS= read -r line; do
-    stamp="${line#[}"
-    stamp="${stamp%%]*}"
-    stamp="$(date -d "$stamp" +%s.%N 2>/dev/null)" || continue
-    awk -v a="$stamp" -v b="$since" 'BEGIN { printf " %+.2f", a - b }'
+    at="${line#[}"
+    at="${at%%]*}"
+    at="$(date -d "$at" +%s.%N 2>/dev/null)" || continue
+    awk -v a="$at" -v b="$since" 'BEGIN { printf " %+.2f", a - b }'
   done < <(grep -E '^\[[0-9]{4}-[^]]*\] *\[ADDR\]' "$log")
+}
+
+# stamp를 거친 E2E 기록에서 첫 page.goto가 시작된 시각을 주어진 시각 기준의 초로 돌려준다.
+first_navigation_offset() {
+  local log="$1" since="$2"
+  awk -v b="$since" '/pw:api navigating to/ { printf " %+.2f", $1 - b; exit }' "$log"
+}
+
+# /healthz가 200을 줄 때까지 0.1초마다 묻는다. CI의 대기 단계는 1초마다 묻는데, 여기서는
+# 스택이 응답하자마자 E2E로 넘어가야 스택을 띄운 직후의 조건이 된다.
+wait_for_health() {
+  local tries=0
+  until curl --fail --silent --noproxy '*' --max-time 3 --output /dev/null "$BASE_URL/healthz"; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 300 ]; then return 1; fi
+    sleep 0.1
+  done
 }
 
 pass=0
@@ -72,22 +94,24 @@ for i in $(seq 1 "$count"); do
   result=pass
   if ! $STACK_UP_CMD >"$out/$n.up.log" 2>&1; then
     result="FAIL(스택 기동)"
-  # CI의 "스택이 응답할 때까지 대기" 단계와 같다.
-  elif ! curl --fail --silent --show-error --noproxy '*' --retry 30 --retry-delay 1 --retry-all-errors \
-    --output /dev/null "$BASE_URL/healthz" 2>>"$out/$n.up.log"; then
+  elif ! wait_for_health; then
     result="FAIL(/healthz)"
   fi
 
-  e2e_start="$(now)"
+  e2e_start="$EPOCHREALTIME"
   if [ "$result" = pass ]; then
-    (cd e2e && npx playwright test --reporter=list "$@") >"$out/$n.e2e.log" 2>&1 || result=FAIL
+    (cd e2e && DEBUG=pw:api npx playwright test --reporter=list "$@" 2>&1) | stamp >"$out/$n.e2e.log"
+    if [ "${PIPESTATUS[0]}" -ne 0 ]; then result=FAIL; fi
   fi
 
-  late=""
+  timing=""
+  if [ -s "$out/$n.e2e.log" ]; then
+    timing=" | 첫 이동$(first_navigation_offset "$out/$n.e2e.log" "$e2e_start")"
+  fi
   if [ -n "$monitor" ]; then
     kill "$monitor" 2>/dev/null
     wait "$monitor" 2>/dev/null
-    late=" | 주소 변화(E2E 시작 기준, 초):$(address_change_offsets "$out/$n.network.log" "$e2e_start")"
+    timing="$timing | 주소 변화$(address_change_offsets "$out/$n.network.log" "$e2e_start")"
   fi
 
   if [ "$result" = pass ]; then pass=$((pass + 1)); else fail=$((fail + 1)); fi
@@ -95,9 +119,9 @@ for i in $(seq 1 "$count"); do
     network_changed=$((network_changed + 1))
     result="$result ERR_NETWORK_CHANGED"
   fi
-  echo "$n $result$late"
+  echo "$n $result$timing"
 done
 
-echo "횟수 $count, 통과 $pass, 실패 $fail, 그중 ERR_NETWORK_CHANGED $network_changed"
+echo "횟수 $count, 통과 $pass, 실패 $fail, 그중 ERR_NETWORK_CHANGED $network_changed (시각은 E2E 시작 기준, 초)"
 echo "회차별 기록: $out"
 [ "$fail" -eq 0 ]

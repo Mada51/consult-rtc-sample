@@ -63,16 +63,17 @@ jobs:
 
       # 임시(H1-B): 실패가 났던 러너에서 재현 절차를 돌려 원인을 확인한다. 확인이 끝나면 지운다.
       # 실패를 세는 것이 목적이라 이 단계는 실패로 끝내지 않는다.
-      - name: (임시) 스택 기동 직후 E2E 20번
-        timeout-minutes: 12
+      - name: (임시) 스택 기동 직후 E2E 40번
+        timeout-minutes: 15
         env:
           COLD_START_OUT: ${{ runner.temp }}/cold-start
         run: |
-          scripts/e2e-cold-start-loop.sh 20 || true
+          scripts/e2e-cold-start-loop.sh 40 || true
           for log in "$COLD_START_OUT"/*.e2e.log; do
-            if grep -qE '^\s+[0-9]+ failed' "$log"; then
+            if grep -qE '[0-9]+ failed$' "$log"; then
               echo "::group::실패한 회차 $(basename "$log")"
-              head -n 60 "$log"
+              grep -v 'pw:api' "$log" | head -n 60
+              grep -E 'pw:api.*(goto|navigating)' "$log" | head -n 8
               grep -E '\[ADDR\]' "${log%.e2e.log}.network.log" || true
               echo "::endgroup::"
             fi
