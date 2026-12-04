@@ -62,7 +62,7 @@ test('상담원과 고객이 같은 방에서 통화한다', async ({ browser })
   }
 });
 
-test('같은 역할로 들어오면 ROLE_TAKEN으로 거절된다', async ({ browser }) => {
+test('같은 역할로 들어오면 먼저 있던 연결이 REPLACED로 밀려난다', async ({ browser }) => {
   const roomId = newRoomId();
   const first = await open(browser, 'agent');
   const second = await open(browser, 'agent');
@@ -71,12 +71,14 @@ test('같은 역할로 들어오면 ROLE_TAKEN으로 거절된다', async ({ bro
   await expect(first.page.getByTestId('signaling-state')).toHaveText('waiting', { timeout: CONNECT_TIMEOUT_MS });
 
   await join(second, roomId);
-  await expect(second.page.getByTestId('error-message')).toContainText('ROLE_TAKEN', { timeout: CONNECT_TIMEOUT_MS });
-  await expect(second.page.getByTestId('signaling-state')).toHaveText('idle');
 
-  // 먼저 있던 쪽은 영향을 받지 않는다.
-  await expect(first.page.getByTestId('signaling-state')).toHaveText('waiting');
-  await expect(first.page.getByTestId('error-message')).toBeHidden();
+  // 먼저 있던 쪽은 밀려나 입장 전 상태로 돌아간다.
+  await expect(first.page.getByTestId('error-message')).toContainText('REPLACED', { timeout: CONNECT_TIMEOUT_MS });
+  await expect(first.page.getByTestId('signaling-state')).toHaveText('idle');
+
+  // 나중에 들어온 쪽이 그 자리를 차지한다. 밀려난 쪽이 나가면서 보내는 leave와 연결 종료에 영향받지 않는다.
+  await expect(second.page.getByTestId('signaling-state')).toHaveText('waiting', { timeout: CONNECT_TIMEOUT_MS });
+  await expect(second.page.getByTestId('error-message')).toBeHidden();
 });
 
 // 상담원은 offer를 만드는 쪽, 고객은 answer를 만드는 쪽이라 두 경우의 경로가 다르다.
