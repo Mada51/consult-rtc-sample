@@ -79,6 +79,17 @@ export function createSignalingServer(options: SignalingServerOptions): Signalin
           return;
         }
         log(`join room=${message.roomId} role=${message.role}`);
+        if (result.replaced !== undefined) {
+          // 같은 role의 예전 연결을 밀어냈다. 밀려난 쪽은 이미 방에 없으므로
+          // 나중에 leave를 보내거나 끊겨도 아무 일도 일어나지 않는다.
+          log(`replaced room=${message.roomId} role=${message.role}`);
+          sendError(result.replaced.clientId, 'REPLACED');
+          // 상대에게는 나갔다가 다시 들어온 것으로 알린다. 아래 peer-joined보다 먼저 보내야
+          // 상대가 예전 RTCPeerConnection을 닫고 새 연결로 다시 협상한다.
+          if (result.peer !== undefined) {
+            send(result.peer.clientId, { type: 'peer-left', role: message.role });
+          }
+        }
         send(clientId, { type: 'joined', peerPresent: result.peer !== undefined });
         if (result.peer !== undefined) {
           send(result.peer.clientId, { type: 'peer-joined', role: message.role });
@@ -119,7 +130,7 @@ export function createSignalingServer(options: SignalingServerOptions): Signalin
   });
 
   // 절전이나 네트워크 끊김처럼 FIN 없이 사라진 연결은 'close'가 오지 않는다.
-  // 그대로 두면 방에 남아 같은 role의 재입장이 ROLE_TAKEN으로 막히므로 직접 찾아 끊는다.
+  // 그대로 두면 방에 남아 상대가 떠난 줄 모르고 기다리게 되므로 직접 찾아 끊는다.
   // ping은 유휴 연결을 닫는 프록시나 NAT 뒤에서 연결을 유지하는 역할도 한다.
   const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
   const heartbeat =
