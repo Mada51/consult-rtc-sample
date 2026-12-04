@@ -5,6 +5,7 @@ import {
   newRoomId,
   openParticipant,
   peerSnapshot,
+  withoutDevice,
   type Participant,
   type Role,
 } from './helpers';
@@ -77,3 +78,44 @@ test('같은 역할로 들어오면 ROLE_TAKEN으로 거절된다', async ({ bro
   await expect(first.page.getByTestId('signaling-state')).toHaveText('waiting');
   await expect(first.page.getByTestId('error-message')).toBeHidden();
 });
+
+// 상담원은 offer를 만드는 쪽, 고객은 answer를 만드는 쪽이라 두 경우의 경로가 다르다.
+for (const silent of ['agent', 'customer'] as const) {
+  test(`${silent}에게 마이크가 없어도 통화한다`, async ({ browser }) => {
+    const roomId = newRoomId();
+    const agent = await open(browser, 'agent');
+    const customer = await open(browser, 'customer');
+    const withoutMic = silent === 'agent' ? agent : customer;
+    const withMic = silent === 'agent' ? customer : agent;
+    await withoutDevice(withoutMic, 'audio');
+
+    await join(agent, roomId);
+    await expect(agent.page.getByTestId('signaling-state')).toHaveText('waiting', { timeout: CONNECT_TIMEOUT_MS });
+    await join(customer, roomId);
+
+    for (const { page } of participants) {
+      await expect(page.getByTestId('connection-state')).toHaveText('connected', { timeout: CONNECT_TIMEOUT_MS });
+    }
+
+    // 영상은 양쪽 모두 받는다.
+    for (const { page, role } of participants) {
+      await expect
+        .poll(async () => (await peerSnapshot(page)).framesDecoded, {
+          message: `${role}가 받은 영상의 framesDecoded`,
+          timeout: MEDIA_TIMEOUT_MS,
+        })
+        .toBeGreaterThan(0);
+    }
+
+    // 마이크가 없는 쪽도 상대의 소리는 받는다.
+    await expect
+      .poll(async () => (await peerSnapshot(withoutMic.page)).audioPacketsReceived, {
+        message: `${silent}가 받은 소리의 packetsReceived`,
+        timeout: MEDIA_TIMEOUT_MS,
+      })
+      .toBeGreaterThan(0);
+
+    await expect(withoutMic.page.getByTestId('error-message')).toContainText('마이크를 열 수 없어');
+    await expect(withMic.page.getByTestId('error-message')).toBeHidden();
+  });
+}

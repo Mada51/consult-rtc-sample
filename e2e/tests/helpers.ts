@@ -37,6 +37,17 @@ export async function openParticipant(browser: Browser, role: Role): Promise<Par
   return { role, context, page, logs };
 }
 
+/** 이 참가자의 브라우저에 해당 장치가 없는 것처럼 만든다. join 전에 부른다. */
+export async function withoutDevice(participant: Participant, kind: 'audio' | 'video'): Promise<void> {
+  await participant.context.addInitScript((missing) => {
+    const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async (constraints) => {
+      if (constraints?.[missing]) throw new DOMException('Requested device not found', 'NotFoundError');
+      return original(constraints);
+    };
+  }, kind);
+}
+
 /** 사용자가 하듯 페이지를 열고 폼을 채운 뒤 입장 버튼을 누른다. */
 export async function join(participant: Participant, roomId: string): Promise<void> {
   const { page, role } = participant;
@@ -51,6 +62,8 @@ export interface PeerSnapshot {
   iceConnectionState: string | null;
   /** 수신 비디오의 framesDecoded. 수신 스트림이 없으면 0. */
   framesDecoded: number;
+  /** 수신 오디오의 packetsReceived. 수신 스트림이 없으면 0. */
+  audioPacketsReceived: number;
   /** 선택된 candidate pair의 종류. 예: `host->host`, `relay->relay`. */
   selectedPair: string | null;
 }
@@ -63,6 +76,7 @@ export async function peerSnapshot(page: Page): Promise<PeerSnapshot> {
       connectionState: pc?.connectionState ?? null,
       iceConnectionState: pc?.iceConnectionState ?? null,
       framesDecoded: 0,
+      audioPacketsReceived: 0,
       selectedPair: null as string | null,
     };
     if (pc === null) return snapshot;
@@ -73,6 +87,9 @@ export async function peerSnapshot(page: Page): Promise<PeerSnapshot> {
     for (const entry of stats.values()) {
       if (entry.type === 'inbound-rtp' && entry.kind === 'video' && typeof entry.framesDecoded === 'number') {
         snapshot.framesDecoded = Math.max(snapshot.framesDecoded, entry.framesDecoded);
+      }
+      if (entry.type === 'inbound-rtp' && entry.kind === 'audio' && typeof entry.packetsReceived === 'number') {
+        snapshot.audioPacketsReceived = Math.max(snapshot.audioPacketsReceived, entry.packetsReceived);
       }
       if (entry.type === 'transport' && typeof entry.selectedCandidatePairId === 'string') {
         const pair = stats.get(entry.selectedCandidatePairId);
