@@ -188,7 +188,7 @@ consult-rtc-sample/
 - E2E: 상담원이 기다리는 방에 다른 탭이 상담원으로 들어오면, 먼저 있던 탭은 `error-message`에 `REPLACED`가 보이고 `signaling-state`가 `idle`이 된다. 나중에 들어온 탭은 `waiting`이고 오류가 없다.
 - 규격을 바꾸는 작업이라 `ROLE_TAKEN`, `ROOM_FULL` 테스트를 새 규칙으로 바꿔 쓰는 것은 허용한다. 그 밖의 테스트는 지우거나 약화하지 않는다.
 
-범위 밖: 시그널링 WebSocket이 끊겼을 때 클라이언트가 스스로 다시 접속하는 것. 8장의 열린 질문이고 결정되지 않았다. `web/src/signaling.ts`와 `web/src/call.ts`의 연결 처리는 고치지 않는다.
+범위 밖: 시그널링 WebSocket이 끊겼을 때 클라이언트가 스스로 다시 접속하는 것. 3단계에 넣지 않기로 했다(2026-12-04). C1을 서버만 고치는 작업으로 두기 위해서다. 지금처럼 클라이언트는 통화를 끝내고 오류를 보이며, 사용자가 다시 입장한다. `web/src/signaling.ts`와 `web/src/call.ts`의 연결 처리는 고치지 않는다.
 
 #### C2. 품질 지표 수집
 
@@ -281,5 +281,4 @@ consult-rtc-sample/
 | 클라우드 세션의 의존성 설치 방식 (SessionStart 훅 또는 환경 setup script) | 3단계 |
 | 클라우드 VM 안에서 E2E의 미디어 연결이 실제로 통과하는지 | 3단계 |
 | WSL2와 Docker Desktop 환경에서 Windows Chrome이 coturn에 닿는 경로. 2단계에서 WSL 안의 헤드리스 Chromium은 `localhost:3478`로 relay 연결이 됐고, Windows Chrome은 확인하지 않았다 | 4단계 (I2, I3) |
-| 시그널링 WebSocket이 끊겼을 때 진행 중인 통화를 유지하고 재접속할지. 지금은 클라이언트가 통화를 끝내고, 서버는 ping으로 유휴 종료만 막는다. 서버 재시작이나 일시적인 네트워크 끊김에서는 통화가 끝난다. C1은 서버 쪽 교체만 하고 이것은 범위에 넣지 않았다. 하기로 하면 C1에 클라이언트 작업(`web/src/signaling.ts`, `call.ts`)을 더한다 | 3단계 시작 전 |
 | 한쪽만 relay인 경로를 지원할지. 지금은 coturn에 `external-ip`가 없어 relay 주소가 컨테이너 내부 주소라서 양쪽 모두 relay인 경로(`?relay=1`)만 동작한다. I2는 이 경로로 검증할 수 있다. 지원하려면 `external-ip` 설정과 relay 포트(49160~49200/udp) 공개가 필요하다 | 4단계 (I2) |
