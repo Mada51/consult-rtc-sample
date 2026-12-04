@@ -265,7 +265,7 @@ consult-rtc-sample/
 - 기존 E2E 통과. 기존 통화 테스트는 TURN을 거치지 않아 coturn 쪽 설정이 맞는지 판정하지 못한다. 그래서 아래 relay E2E를 더했다.
 - relay E2E(`e2e/tests/relay.spec.ts`): 처음에는 이 검증을 4단계 I2로 미뤘다. 클라우드 세션과 CI에서도 한 호스트 안의 relay 연결이 되는 것을 확인해 E2E로 옮겼다.
   - 받아들이는 경우: 양쪽이 `?relay=1`로 입장하면 `connected`가 되고, 양쪽의 선택된 candidate pair가 `relay->relay`이며, 양쪽 수신 비디오의 `framesDecoded`가 0보다 크다.
-  - 거절하는 경우: `/config` 응답의 `credential`을 다른 비밀키로 서명한 값으로 바꿔치기한 참가자는 coturn에서 401을 받고 relay candidate를 하나도 얻지 못하며, 통화가 `connected`에 이르지 않는다. 같은 통화의 상대(올바른 `credential`)는 relay candidate를 받는다. 양쪽의 후보 수집이 끝나면 판정하고, 30초 연결 제한을 기다리지 않는다.
+  - 거절하는 경우: `/config` 응답의 `credential`을 다른 비밀키로 서명한 값으로 바꿔치기한 참가자는 coturn에서 401을 받고 relay candidate를 하나도 얻지 못하며, 통화가 `connected`에 이르지 않는다. 같은 통화의 상대(올바른 `credential`)는 relay candidate를 받는다. coturn이 돌려준 401을 판정 신호로 삼고, 그 뒤 2초를 지켜본 다음 판정한다. 30초 연결 제한을 기다리지 않는다. 후보 수집이 끝나기(`iceGatheringState`가 `complete`)를 기다리지 않는 이유는, CI 러너에서 올바른 `credential`을 쓴 쪽도 15초 안에 수집이 끝나지 않았기 때문이다.
   - TURN이 없는 스택(`/config`에 TURN이 없거나 coturn이 죽은 스택)에서는 건너뛰지 않고 실패한다.
   - 범위 밖: LAN이나 외부 주소를 거치는 경로(`BIND_ADDRESS`, `TURN_HOST`), 만료된 자격증명. 4단계에 남긴다.
 

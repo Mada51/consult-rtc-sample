@@ -7,6 +7,7 @@ import {
   openParticipant,
   peerSnapshot,
   recordIceErrors,
+  type IceError,
   type Participant,
   type Role,
 } from './helpers';
@@ -25,8 +26,10 @@ import {
 
 const CONNECT_TIMEOUT_MS = 30_000;
 const MEDIA_TIMEOUT_MS = 15_000;
-/** 후보 수집에 주는 시간. 같은 호스트의 coturn은 허용이든 거절이든 1초 안에 답한다. */
+/** coturn의 답을 기다리는 시간. 같은 호스트의 coturn은 허용이든 거절이든 1초 안에 답한다. */
 const GATHER_TIMEOUT_MS = 15_000;
+/** coturn이 거절한 뒤에도 relay 후보가 생기지 않는지 지켜보는 시간. 허용될 때는 1초 안에 생긴다. */
+const REJECT_SETTLE_MS = 2_000;
 
 interface IceServer {
   urls: string[];
@@ -68,6 +71,11 @@ async function expectTurnConfigured(request: APIRequestContext): Promise<void> {
     turn,
     '/config에 TURN 서버가 없다. 이 테스트는 TURN이 있는 스택이 필요하다. TURN_SECRET을 확인한다',
   ).toHaveLength(1);
+}
+
+/** TURN 서버가 자격증명을 거절했다는 icecandidateerror인지 본다. */
+function isTurnUnauthorized(error: IceError): boolean {
+  return error.errorCode === 401 && error.url.startsWith('turn:');
 }
 
 interface Forgery {
@@ -156,36 +164,40 @@ test('relay 경로: 서명이 틀린 credential은 coturn이 거절한다', asyn
   await expect(agent.page.getByTestId('signaling-state')).toHaveText('waiting', { timeout: CONNECT_TIMEOUT_MS });
   await join(customer, roomId, { relay: true });
 
-  // 양쪽이 후보 수집을 끝낼 때까지만 기다린다. 수집이 끝났는데 relay 후보가 없으면
-  // relay만 쓰는 연결은 더 기다려도 이어질 수 없다. 30초 연결 제한을 기다리지 않는다.
-  for (const { page, role } of participants) {
-    await expect
-      .poll(async () => (await peerSnapshot(page)).iceGatheringState, {
-        message: `${role}의 iceGatheringState`,
-        timeout: GATHER_TIMEOUT_MS,
-      })
-      .toBe('complete');
-  }
+  // 대조군: 같은 통화에서 올바른 credential을 쓴 상담원은 relay 후보를 받는다.
+  // 고객이 후보를 받지 못하는 이유가 coturn이 없어서가 아니라는 뜻이다.
+  await expect
+    .poll(async () => (await peerSnapshot(agent.page)).localRelayCandidates, {
+      message: '올바른 credential을 쓴 상담원의 relay 후보 수',
+      timeout: GATHER_TIMEOUT_MS,
+    })
+    .toBeGreaterThan(0);
+
+  // 판정 신호는 coturn이 고객에게 돌려준 401이다. 30초 연결 제한을 기다리지 않는다.
+  // iceGatheringState가 complete가 되기를 기다리지 않는다. CI 러너에서는 올바른 credential을
+  // 쓴 상담원도 15초 안에 수집이 끝나지 않았다. 브라우저가 네트워크 인터페이스마다 TURN
+  // 서버에 따로 닿아 보고, 답이 없는 시도는 시간 초과까지 남기 때문으로 보인다.
+  await expect
+    .poll(async () => (await peerSnapshot(customer.page)).iceErrors.filter(isTurnUnauthorized).length, {
+      message: '틀린 credential을 쓴 고객이 coturn에서 받은 401의 수',
+      timeout: GATHER_TIMEOUT_MS,
+    })
+    .toBeGreaterThan(0);
 
   expect(forgeries, '바꿔치기한 /config 응답의 수').toHaveLength(1);
   expect(forgeries[0]?.forged, '바꿔치기한 credential').not.toBe(forgeries[0]?.original);
 
+  // 틀린 credential로는 다시 요청해도 같은 답을 받는다. 그래도 거절된 뒤 얼마간 지켜봐서,
+  // 다른 전송 방식(udp, tcp)이나 인터페이스로도 relay 후보가 생기지 않는 것을 확인한다.
+  await customer.page.waitForTimeout(REJECT_SETTLE_MS);
+
   const accepted = await peerSnapshot(agent.page);
   const rejected = await peerSnapshot(customer.page);
-
-  // 대조군: 같은 통화에서 올바른 credential을 쓴 상담원은 relay 후보를 받는다.
-  // 고객이 후보를 받지 못한 이유가 coturn이 없어서가 아니라는 뜻이다.
-  expect(accepted.localRelayCandidates, '올바른 credential을 쓴 상담원의 relay 후보 수').toBeGreaterThan(0);
+  expect(accepted.iceErrors.filter(isTurnUnauthorized), '상담원이 coturn에서 받은 401').toEqual([]);
   expect(
-    accepted.iceErrors.filter((error) => error.errorCode === 401),
-    '상담원이 받은 401',
-  ).toEqual([]);
-
-  expect(rejected.localRelayCandidates, '틀린 credential을 쓴 고객의 relay 후보 수').toBe(0);
-  expect(
-    rejected.iceErrors.some((error) => error.errorCode === 401 && error.url.startsWith('turn:')),
-    `고객이 coturn에서 401을 받았다. 받은 오류: ${JSON.stringify(rejected.iceErrors)}`,
-  ).toBe(true);
+    rejected.localRelayCandidates,
+    `틀린 credential을 쓴 고객의 relay 후보 수. 받은 오류: ${JSON.stringify(rejected.iceErrors)}`,
+  ).toBe(0);
 
   for (const { page, role } of participants) {
     expect((await peerSnapshot(page)).connectionState, `${role}의 connectionState`).not.toBe('connected');
