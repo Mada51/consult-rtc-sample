@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>화상상담 샘플</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <main>
+      <h1>화상상담 샘플</h1>
+
+      <form id="join-form" autocomplete="off">
+        <label>
+          방
+          <input
+            id="room-input"
+            data-testid="room-input"
+            name="room"
+            required
+            maxlength="64"
+            pattern="[A-Za-z0-9_\-]{1,64}"
+            title="영문자, 숫자, _, -만 1~64자"
+            placeholder="demo"
+          />
+        </label>
+        <label>
+          역할
+          <select id="role-select" data-testid="role-select" name="role">
+            <option value="agent">상담원</option>
+            <option value="customer">고객</option>
+          </select>
+        </label>
+        <button id="join-button" data-testid="join-button" type="submit">입장</button>
+        <button id="leave-button" data-testid="leave-button" type="button" disabled>퇴장</button>
+      </form>
+
+      <dl class="status">
+        <div>
+          <dt>시그널링</dt>
+          <dd id="signaling-state" data-testid="signaling-state">idle</dd>
+        </div>
+        <div>
+          <dt>연결</dt>
+          <dd id="connection-state" data-testid="connection-state">-</dd>
+        </div>
+        <div>
+          <dt>ICE</dt>
+          <dd id="ice-state" data-testid="ice-state">-</dd>
+        </div>
+        <div>
+          <dt>경로</dt>
+          <dd id="relay-mode" data-testid="relay-mode">auto</dd>
+        </div>
+      </dl>
+
+      <p id="error-message" data-testid="error-message" role="alert" hidden></p>
+
+      <section class="videos">
+        <figure>
+          <video id="local-video" data-testid="local-video" autoplay playsinline muted></video>
+          <figcaption>나</figcaption>
+        </figure>
+        <figure>
+          <video id="remote-video" data-testid="remote-video" autoplay playsinline></video>
+          <figcaption>상대</figcaption>
+        </figure>
+      </section>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
