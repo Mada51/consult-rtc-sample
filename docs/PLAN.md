@@ -79,7 +79,7 @@ Claude 앱의 Chat → Code 로컬 → Code 클라우드 → Code 로컬 → Cha
 | signaling (HTTP, WebSocket `/ws`, 웹 정적 파일) | 8080/tcp |
 | coturn | 3478/udp, 3478/tcp |
 
-compose는 이 포트들을 호스트의 `BIND_ADDRESS`(기본 `127.0.0.1`)에만 연다. 인증이 없고 개발용 TURN 비밀키(`TURN_SECRET`)가 저장소에 공개되어 있기 때문이다.
+compose는 이 포트들을 호스트의 `BIND_ADDRESS`(기본 `127.0.0.1`)에만 연다. 인증이 없고 개발용 TURN 계정이 저장소에 공개되어 있기 때문이다.
 
 ## 4. 저장소 구조
 
@@ -231,8 +231,11 @@ consult-rtc-sample/
 할 일:
 
 - 환경변수: `TURN_USERNAME`, `TURN_PASSWORD`를 없애고 `TURN_SECRET`(공유 비밀키)과 `TURN_CREDENTIAL_TTL`(초, 기본 3600)을 둔다. 개발용 `TURN_SECRET` 값은 `.env.example`에만 둔다.
+  - `TURN_CREDENTIAL_TTL`은 1~86400만 받는다. 0은 발급하는 순간 만료되어 TURN이 조용히 실패하고, 아주 큰 값은 만료 시각이 정수로 남지 않는다.
+  - `TURN_SECRET`은 앞뒤 공백을 다듬지 않고 받은 그대로 서명에 쓴다. coturn이 같은 환경변수를 그대로 받으므로 signaling만 다듬으면 서명이 맞지 않는다. 빈 값만 없는 것으로 본다.
 - `/config`: `username`은 `<만료 시각(Unix 초)>:<라벨>`, `credential`은 `username`을 `TURN_SECRET`으로 HMAC-SHA1 서명해 Base64로 적은 값이다(coturn의 TURN REST API 방식). 만료 시각은 요청 시각에 TTL을 더한 값이다. 현재 시각은 인자로 받아 테스트에서 고정한다. `TURN_SECRET`이 없으면 지금처럼 STUN만 준다. 응답의 `Cache-Control: no-store`는 이미 있으니 유지한다.
 - coturn: `coturn/turnserver.conf`의 `lt-cred-mech`를 `use-auth-secret`으로 바꾼다. 비밀키는 설정 파일에 적지 않고 `docker-compose.yml`의 coturn `entrypoint`에서 `--user` 대신 `"--static-auth-secret=$$TURN_SECRET"`으로 넘긴다. 이미지의 기본 진입점이나 `command`로 되돌리지 않는다. 진입점이 인자를 한 번 더 펼쳐서 특수문자가 든 값이 바뀐다.
+  - `TURN_SECRET`이 비어 있으면 coturn을 띄우지 않는다. coturn 자체는 빈 비밀키로도 뜨는데, 빈 키로 서명한 자격증명은 누구나 만들 수 있다(coturn이 그런 자격증명을 실제로 받아들이는지는 확인하지 않았다). `entrypoint`가 `turnserver`를 실행하기 전에 값을 확인해, 비어 있으면 이유를 한 줄 남기고 코드 1로 끝난다. `restart` 정책은 건드리지 않으므로 컨테이너는 값을 넣을 때까지 재시작을 반복한다. signaling의 "`TURN_SECRET`이 없으면 STUN만 준다"는 그대로다.
 - 문서: README의 설정 표와 알려진 제한("TURN 계정이 고정이다", 사용자 이름의 `:` 제한), `.env.example`의 주석, `CLAUDE.md`의 TURN 계정 문장.
 
 수정하는 파일:
@@ -243,14 +246,16 @@ consult-rtc-sample/
 | `signaling/src/env.ts`, `env.test.ts` | 환경변수 |
 | `signaling/src/http.ts`, `http.test.ts` | `/config` 처리부만 |
 | `signaling/src/index.ts` | 설정을 넘기는 부분이 바뀌면 그만큼만 |
-| `coturn/turnserver.conf`, `docker-compose.yml`의 coturn `entrypoint` | 인증 방식 |
+| `signaling/src/server.test.ts` | `createSignalingServer`에 넘기는 TURN 설정 리터럴의 필드 이름 2곳만. `TurnSettings`의 필드가 바뀌어 타입 검사가 깨지기 때문이다. 테스트 내용은 고치지 않는다 |
+| `coturn/turnserver.conf`, `docker-compose.yml`의 coturn `entrypoint` | 인증 방식, 빈 `TURN_SECRET` 차단 |
 | `.env.example`, `README.md`, `CLAUDE.md` | 위 문서 항목 |
 
 `signaling/src/room.ts`, `messages.ts`, `server.ts`, `protocol.ts`와 `web/`, `e2e/`는 고치지 않는다.
 
 완료 기준:
 
-- 단위 테스트: 고정한 비밀키, 시각, TTL에서 `username`과 `credential`이 미리 계산해 둔 값과 같다. 만료 시각이 요청 시각 더하기 TTL이다. `TURN_SECRET`이 없으면 STUN만 준다. `TURN_CREDENTIAL_TTL`이 숫자가 아니면 시작할 때 오류다.
+- 단위 테스트: 고정한 비밀키, 시각, TTL에서 `username`과 `credential`이 미리 계산해 둔 값과 같다. 만료 시각이 요청 시각 더하기 TTL이다. `TURN_SECRET`이 없으면 STUN만 준다. `TURN_SECRET`의 앞뒤 공백은 그대로 남는다. `TURN_CREDENTIAL_TTL`이 숫자가 아니거나 1~86400을 벗어나면 시작할 때 오류다.
+- compose: `TURN_SECRET`이 비어 있으면 coturn이 이유를 한 줄 남기고 0이 아닌 코드로 끝난다. 값이 있으면 `"--static-auth-secret=$$TURN_SECRET"` 인자로 뜬다. 자동 테스트는 없고 손으로 확인한다.
 - 기존 E2E 통과. 다만 기본 E2E는 TURN을 거치지 않아 coturn 쪽 설정이 맞는지는 판정하지 못한다. 클라우드에서는 coturn 인증을 검증하지 않는다. PR 설명에 "relay 경로 미검증"을 적고, 검증은 4단계 I2에서 한다.
 
 ### 4단계: Code 로컬
