@@ -20,7 +20,7 @@
 - 빌드: `npm run build`. 결과는 `signaling/dist`, `web/dist`에 생긴다.
 - 스택 기동과 종료: `docker compose up -d --build`, `docker compose down`
   - signaling(웹 화면 포함)은 8080, coturn은 3478(UDP, TCP)에 뜬다.
-  - TURN 계정은 `.env.example`에서 읽는다. 값을 바꿀 때만 `.env`를 만들어 덮어쓴다.
+  - TURN 공유 비밀키(`TURN_SECRET`)와 자격증명 유효 시간(`TURN_CREDENTIAL_TTL`)은 `.env.example`에서 읽는다. 값을 바꿀 때만 `.env`를 만들어 덮어쓴다.
 - E2E: `npm run e2e`
   - 스택을 먼저 띄운다. 떠 있지 않으면 테스트 전에 `/healthz` 확인에서 이유를 알리고 실패한다.
   - `CHROME_PATH`가 없으면 Playwright Chromium이 필요하다. 처음 한 번 `npx playwright install chromium`으로 내려받는다.
@@ -37,11 +37,12 @@
 - 테스트를 통과시키려고 테스트를 약화하거나 건너뛰지 않는다.
 - 커밋은 작게 나누고, 메시지는 한국어로 무엇을 왜 바꿨는지 적는다.
 - PR 설명에는 PLAN의 작업 ID와 실행한 검증 결과를 적는다.
-- 비밀값은 커밋하지 않는다. 개발용 TURN 자격증명 예시는 `.env.example`에만 둔다.
+- 비밀값은 커밋하지 않는다. 개발용 `TURN_SECRET` 예시는 `.env.example`에만 둔다.
 
 ## 환경 메모
 
 - E2E 브라우저: `CHROME_PATH`가 있으면 그 실행 파일을 쓰고, 없으면 Playwright Chromium을 쓴다.
 - 가짜 미디어 플래그: `--use-fake-device-for-media-stream`, `--use-fake-ui-for-media-stream`
-- 클라우드 세션에서는 외부 TURN, UDP 경로 검증을 시도하지 않는다. relay 검증은 로컬에서 한다.
+- 한 호스트 안의 relay 경로(브라우저와 coturn이 같은 호스트)와 coturn 인증은 `npm run e2e`의 `e2e/tests/relay.spec.ts`가 검증한다. 클라우드 세션과 CI에서도 돈다.
+- 클라우드 세션에서는 외부 TURN, LAN이나 외부 주소를 거치는 경로(`BIND_ADDRESS`, `TURN_HOST`)의 검증을 시도하지 않는다. 그 검증만 로컬에서 한다.
 - 로컬 개발 환경은 WSL2 Ubuntu와 Docker Desktop(WSL 통합)이다.
