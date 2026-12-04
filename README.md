@@ -79,7 +79,7 @@ docker compose down
 
 ### 설정
 
-TURN 계정은 `.env.example`의 개발용 값을 그대로 읽는다. 값을 바꿀 때만 `.env`를 만들어 덮어쓴다. `.env`는 커밋하지 않는다.
+TURN 설정은 `.env.example`의 개발용 값을 그대로 읽는다. 값을 바꿀 때만 `.env`를 만들어 덮어쓴다. `.env`는 커밋하지 않는다.
 
 ```bash
 cp .env.example .env
@@ -87,12 +87,13 @@ cp .env.example .env
 
 | 변수 | 기본값 | 뜻 |
 | --- | --- | --- |
-| `TURN_USERNAME`, `TURN_PASSWORD` | `.env.example` 참고 | TURN 고정 계정. signaling과 coturn이 함께 쓴다. 사용자 이름에는 `:`을 쓸 수 없다 |
+| `TURN_SECRET` | `.env.example` 참고 | TURN 공유 비밀키. signaling과 coturn이 같은 값을 쓴다. 브라우저에는 내려가지 않는다. 비우면 `/config`가 STUN만 준다 |
+| `TURN_CREDENTIAL_TTL` | `3600` | TURN 자격증명이 발급 시각부터 유효한 시간(초). 1~86400. 숫자가 아니거나 범위를 벗어나면 signaling이 시작할 때 오류로 끝난다 |
 | `TURN_HOST` | 비어 있음 | 브라우저가 TURN에 접속할 호스트. 비우면 페이지를 연 주소의 호스트를 쓴다 |
 | `SIGNALING_PORT` | `8080` | 호스트 쪽 signaling 포트. `.env`나 셸 환경변수로 준다. 바꾸면 E2E에 `E2E_BASE_URL`도 맞춰 준다 |
 | `BIND_ADDRESS` | `127.0.0.1` | 호스트에서 8080과 3478을 여는 주소. `.env`나 셸 환경변수로 준다. `0.0.0.0`이면 모든 인터페이스에 연다 |
 
-`BIND_ADDRESS`는 LAN 주소로 TURN을 시험할 때만 바꾼다. 인증이 없고 TURN 계정이 저장소에 공개되어 있어, 열어 둔 동안에는 그 주소에 닿는 누구나 방에 들어오고 coturn을 중계기로 쓸 수 있다. 믿을 수 있는 망에서만 쓰고 끝나면 되돌린다. `.env`에 아래처럼 적고 스택을 다시 띄운다. `TURN_HOST`는 셸 환경변수로 주면 컨테이너에 전달되지 않으니 `.env`에 적는다.
+`BIND_ADDRESS`는 LAN 주소로 TURN을 시험할 때만 바꾼다. 인증이 없고 개발용 `TURN_SECRET`이 저장소에 공개되어 있어, 열어 둔 동안에는 그 주소에 닿는 누구나 방에 들어오고 coturn을 중계기로 쓸 수 있다. 믿을 수 있는 망에서만 쓰고 끝나면 되돌린다. `.env`에 아래처럼 적고 스택을 다시 띄운다. `TURN_HOST`는 셸 환경변수로 주면 컨테이너에 전달되지 않으니 `.env`에 적는다.
 
 ```
 BIND_ADDRESS=0.0.0.0
@@ -100,6 +101,17 @@ TURN_HOST=192.168.0.10
 ```
 
 `TURN_HOST`에는 이 PC의 LAN 주소를 적는다. 이때도 페이지는 `http://localhost:8080`으로 연다. 브라우저는 `localhost`나 https가 아닌 주소에서 카메라를 열지 않는다. `TURN_HOST`를 주면 `/config`가 TURN 주소만 LAN 주소로 내려 준다.
+
+### TURN 자격증명
+
+`/config`는 요청마다 단기 자격증명을 새로 만들어 내려 준다(coturn의 TURN REST API 방식, `use-auth-secret`). 클라이언트는 입장할 때마다 `/config`를 받는다.
+
+| 필드 | 값 |
+| --- | --- |
+| `username` | `<만료 시각(Unix 초)>:consult`. 만료 시각은 요청 시각에 `TURN_CREDENTIAL_TTL`을 더한 값이다 |
+| `credential` | `username`을 `TURN_SECRET`으로 HMAC-SHA1 서명해 Base64로 적은 값 |
+
+coturn은 같은 `TURN_SECRET`으로 서명을 다시 계산해 확인하고, 만료 시각이 지난 `username`은 거절한다. `TURN_SECRET`은 앞뒤 공백까지 그대로 서명에 쓰이므로 signaling과 coturn에 같은 값을 준다. 값을 바꾸면 두 컨테이너를 함께 다시 띄운다.
 
 ### Docker 없이 실행
 
@@ -169,7 +181,8 @@ GitHub Actions(`.github/workflows/ci.yml`)가 main 대상 PR과 main push마다 
 
 - **relay 주소가 컨테이너 내부 주소라 양쪽 모두 relay인 경로만 동작한다.** coturn에 `external-ip`를 두지 않았고 relay 포트(49160~49200/udp)도 호스트에 열지 않았다. `?relay=1`을 양쪽에 붙이면 같은 coturn 안에서 이어지지만, 한쪽만 relay를 쓰는 경로는 연결되지 않는다.
 - **Windows Chrome에서 TURN 경로는 확인하지 않았다.** WSL 안의 헤드리스 Chromium에서는 `localhost:3478`로 relay 연결이 됐다. 4단계에서 확인한다.
-- **TURN 계정이 고정이다.** `/config`가 계정을 그대로 내려 준다. 개발용이며, 단기 자격증명은 C3에서 넣는다.
+- **TURN 자격증명은 `/config`에 닿는 누구나 받는다.** 인증이 없어서다. 자격증명이 `TURN_CREDENTIAL_TTL` 뒤에 만료되어 새어 나간 값을 오래 쓰지는 못하지만, 접속을 막는 수단은 아니다. `username`의 라벨이 고정이라 사용자별로 구분하거나 끊을 수도 없다.
+- **coturn의 `use-auth-secret` 인증은 아직 검증하지 않았다.** 기본 E2E는 TURN을 거치지 않는다. 4단계 I2의 relay 강제 E2E에서 처음 검증한다.
 - **재접속이 없다.** 시그널링 연결이 끊기거나, 상대와의 연결이 실패하거나, 30초 안에 연결되지 않으면 오류를 보여 주고 방에서 나간다. 다시 입장해야 한다. 같은 역할의 중복 입장은 `ROLE_TAKEN`으로 거절한다. 서버는 30초마다 ping을 보내 응답 없는 연결을 정리한다(최대 60초). 그 전에 같은 역할로 다시 입장하면 거절되는데, C1에서 예전 연결을 교체하도록 바꾼다. 자동 재접속은 넣지 않는다.
-- **같은 PC에서만 접속된다.** 인증과 TLS가 없고 TURN 계정이 저장소에 공개되어 있어, compose가 기본으로 포트를 `127.0.0.1`에만 연다. `BIND_ADDRESS`로 열 수는 있지만 시험용이다. 다른 기기에서 실제로 쓰려면 인증, https, coturn의 `denied-peer-ip` 설정이 필요하다.
+- **같은 PC에서만 접속된다.** 인증과 TLS가 없고 개발용 `TURN_SECRET`이 저장소에 공개되어 있어, compose가 기본으로 포트를 `127.0.0.1`에만 연다. `BIND_ADDRESS`로 열 수는 있지만 시험용이다. 다른 기기에서 실제로 쓰려면 인증, https, coturn의 `denied-peer-ip` 설정이 필요하다.
 - **1:1 통화만 된다.** SFU, 녹화, 모바일, 다자 통화, 운영 배포는 범위 밖이다.

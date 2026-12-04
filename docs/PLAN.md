@@ -79,7 +79,7 @@ Claude 앱의 Chat → Code 로컬 → Code 클라우드 → Code 로컬 → Cha
 | signaling (HTTP, WebSocket `/ws`, 웹 정적 파일) | 8080/tcp |
 | coturn | 3478/udp, 3478/tcp |
 
-compose는 이 포트들을 호스트의 `BIND_ADDRESS`(기본 `127.0.0.1`)에만 연다. 인증이 없고 개발용 TURN 계정이 저장소에 공개되어 있기 때문이다.
+compose는 이 포트들을 호스트의 `BIND_ADDRESS`(기본 `127.0.0.1`)에만 연다. 인증이 없고 개발용 TURN 비밀키(`TURN_SECRET`)가 저장소에 공개되어 있기 때문이다.
 
 ## 4. 저장소 구조
 

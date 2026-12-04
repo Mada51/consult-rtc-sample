@@ -20,7 +20,7 @@
 - 빌드: `npm run build`. 결과는 `signaling/dist`, `web/dist`에 생긴다.
 - 스택 기동과 종료: `docker compose up -d --build`, `docker compose down`
   - signaling(웹 화면 포함)은 8080, coturn은 3478(UDP, TCP)에 뜬다.
-  - TURN 계정은 `.env.example`에서 읽는다. 값을 바꿀 때만 `.env`를 만들어 덮어쓴다.
+  - TURN 공유 비밀키(`TURN_SECRET`)와 자격증명 유효 시간(`TURN_CREDENTIAL_TTL`)은 `.env.example`에서 읽는다. 값을 바꿀 때만 `.env`를 만들어 덮어쓴다.
 - E2E: `npm run e2e`
   - 스택을 먼저 띄운다. 떠 있지 않으면 테스트 전에 `/healthz` 확인에서 이유를 알리고 실패한다.
   - `CHROME_PATH`가 없으면 Playwright Chromium이 필요하다. 처음 한 번 `npx playwright install chromium`으로 내려받는다.
@@ -37,7 +37,7 @@
 - 테스트를 통과시키려고 테스트를 약화하거나 건너뛰지 않는다.
 - 커밋은 작게 나누고, 메시지는 한국어로 무엇을 왜 바꿨는지 적는다.
 - PR 설명에는 PLAN의 작업 ID와 실행한 검증 결과를 적는다.
-- 비밀값은 커밋하지 않는다. 개발용 TURN 자격증명 예시는 `.env.example`에만 둔다.
+- 비밀값은 커밋하지 않는다. 개발용 `TURN_SECRET` 예시는 `.env.example`에만 둔다.
 
 ## 환경 메모
 
