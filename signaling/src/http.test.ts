@@ -7,7 +7,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createRequestHandler } from './http.js';
 import type { TurnSettings } from './turn.js';
 
-const turn: TurnSettings = { host: undefined, port: 3478, username: 'user', password: 'pass' };
+const SECRET = 'unit-test-secret';
+const turn: TurnSettings = { host: undefined, port: 3478, secret: SECRET, credentialTtl: 3600 };
+/** 2023-11-14T22:13:20Z. Unix 초로 1700000000이다. */
+const NOW_MS = 1_700_000_000_000;
 
 function listen(server: Server): Promise<string> {
   return new Promise((resolve) => {
@@ -27,6 +30,7 @@ describe('HTTP 핸들러 (정적 서빙 포함)', () => {
   let webRoot: string;
   let server: Server;
   let base: string;
+  let nowMs = NOW_MS;
 
   beforeAll(async () => {
     tmp = await mkdtemp(path.join(tmpdir(), 'consult-http-'));
@@ -36,7 +40,7 @@ describe('HTTP 핸들러 (정적 서빙 포함)', () => {
     await writeFile(path.join(webRoot, 'assets', 'app-abc123.js'), 'console.log(1);');
     await writeFile(path.join(tmp, 'secret.txt'), 'secret');
 
-    server = createServer(createRequestHandler({ turn, webRoot }));
+    server = createServer(createRequestHandler({ turn, webRoot, now: () => nowMs }));
     base = await listen(server);
   });
 
@@ -60,11 +64,29 @@ describe('HTTP 핸들러 (정적 서빙 포함)', () => {
         { urls: ['stun:127.0.0.1:3478'] },
         {
           urls: ['turn:127.0.0.1:3478?transport=udp', 'turn:127.0.0.1:3478?transport=tcp'],
-          username: 'user',
-          credential: 'pass',
+          // printf '%s' '1700003600:consult' | openssl dgst -sha1 -hmac 'unit-test-secret' -binary | base64
+          username: '1700003600:consult',
+          credential: 'VrYlpoy9f6z8ZABtXUnbYRwPn5A=',
         },
       ],
     });
+  });
+
+  it('GET /config는 요청을 받은 시각마다 자격증명을 새로 만든다', async () => {
+    nowMs = NOW_MS + 10_000;
+    try {
+      const body = (await (await fetch(`${base}/config`)).json()) as {
+        iceServers: { username?: string; credential?: string }[];
+      };
+      expect(body.iceServers[1]?.username).toBe('1700003610:consult');
+      expect(body.iceServers[1]?.credential).not.toBe('VrYlpoy9f6z8ZABtXUnbYRwPn5A=');
+    } finally {
+      nowMs = NOW_MS;
+    }
+  });
+
+  it('GET /config는 비밀키를 내려 주지 않는다', async () => {
+    expect(await (await fetch(`${base}/config`)).text()).not.toContain(SECRET);
   });
 
   it('GET /는 index.html', async () => {
@@ -120,12 +142,26 @@ describe('HTTP 핸들러 (정적 서빙 없음)', () => {
   let base: string;
 
   beforeAll(async () => {
+    // now를 주지 않아 실제 시각(Date.now)을 쓴다.
     server = createServer(createRequestHandler({ turn, webRoot: undefined }));
     base = await listen(server);
   });
 
   afterAll(async () => {
     await close(server);
+  });
+
+  it('now를 주지 않으면 만료 시각은 실제 시각에 TTL을 더한 값이다', async () => {
+    const before = Math.floor(Date.now() / 1000);
+    const body = (await (await fetch(`${base}/config`)).json()) as {
+      iceServers: { username?: string }[];
+    };
+    const after = Math.floor(Date.now() / 1000);
+
+    const [expiresAt, label] = (body.iceServers[1]?.username ?? '').split(':');
+    expect(label).toBe('consult');
+    expect(Number(expiresAt)).toBeGreaterThanOrEqual(before + 3600);
+    expect(Number(expiresAt)).toBeLessThanOrEqual(after + 3600);
   });
 
   it('/healthz와 /config는 응답한다', async () => {
@@ -135,5 +171,28 @@ describe('HTTP 핸들러 (정적 서빙 없음)', () => {
 
   it('그 밖의 경로는 404', async () => {
     expect((await fetch(`${base}/`)).status).toBe(404);
+  });
+});
+
+describe('HTTP 핸들러 (TURN_SECRET 없음)', () => {
+  let server: Server;
+  let base: string;
+
+  beforeAll(async () => {
+    server = createServer(
+      createRequestHandler({ turn: { ...turn, secret: undefined }, webRoot: undefined, now: () => NOW_MS }),
+    );
+    base = await listen(server);
+  });
+
+  afterAll(async () => {
+    await close(server);
+  });
+
+  it('GET /config는 STUN만 준다', async () => {
+    const res = await fetch(`${base}/config`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(await res.json()).toEqual({ iceServers: [{ urls: ['stun:127.0.0.1:3478'] }] });
   });
 });

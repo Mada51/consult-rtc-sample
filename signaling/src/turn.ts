@@ -1,15 +1,19 @@
+import { createHmac } from 'node:crypto';
+
 /**
  * /config가 내려 주는 ICE 서버 목록을 만든다.
- * 2단계는 고정 계정(lt-cred-mech)을 그대로 내려 준다.
- * 단기 자격증명(C3)은 이 파일에서 바꾼다.
+ * TURN 자격증명은 공유 비밀키로 서명한 단기 자격증명이다(coturn의 TURN REST API 방식,
+ * turnserver.conf의 use-auth-secret). 비밀키 자체는 브라우저에 내려가지 않는다.
  */
 
 export interface TurnSettings {
   /** 브라우저가 접속할 TURN 호스트. 없으면 요청의 Host 헤더에서 딴다. */
   host: string | undefined;
   port: number;
-  username: string | undefined;
-  password: string | undefined;
+  /** coturn의 static-auth-secret과 같은 공유 비밀키. 없으면 TURN 없이 STUN만 준다. */
+  secret: string | undefined;
+  /** 자격증명이 발급 시각부터 유효한 시간(초). */
+  credentialTtl: number;
 }
 
 /** 브라우저의 RTCIceServer와 같은 모양. */
@@ -21,6 +25,31 @@ export interface IceServer {
 
 export interface IceConfig {
   iceServers: IceServer[];
+}
+
+export interface TurnCredential {
+  username: string;
+  credential: string;
+}
+
+/**
+ * username에서 만료 시각 뒤에 붙는 라벨. coturn은 서명 대상의 일부로만 쓴다.
+ * 인증이 없어 사용자를 구분할 값이 없으므로 고정한다.
+ */
+export const TURN_USER_LABEL = 'consult';
+
+/**
+ * 단기 TURN 자격증명을 만든다.
+ * username은 "<만료 시각(Unix 초)>:<라벨>", credential은 username을 비밀키로
+ * HMAC-SHA1 서명해 Base64로 적은 값이다. coturn은 같은 계산으로 credential을
+ * 확인하고, username 앞의 만료 시각이 지났으면 거절한다.
+ * 현재 시각은 인자로 받는다. 테스트에서 고정하기 위해서다.
+ */
+export function issueTurnCredential(secret: string, ttlSeconds: number, nowMs: number): TurnCredential {
+  const expiresAt = Math.floor(nowMs / 1000) + ttlSeconds;
+  const username = `${expiresAt}:${TURN_USER_LABEL}`;
+  const credential = createHmac('sha1', secret).update(username).digest('base64');
+  return { username, credential };
 }
 
 const HOSTNAME = /^[A-Za-z0-9.-]+$/;
@@ -50,19 +79,23 @@ export function hostnameFromHostHeader(header: string | undefined): string | und
   return hostname;
 }
 
-export function buildIceConfig(settings: TurnSettings, hostHeader: string | undefined): IceConfig {
+/** nowMs는 요청을 받은 시각(Date.now() 값)이다. 자격증명의 만료 시각을 여기서 센다. */
+export function buildIceConfig(
+  settings: TurnSettings,
+  hostHeader: string | undefined,
+  nowMs: number,
+): IceConfig {
   const host = settings.host ?? hostnameFromHostHeader(hostHeader);
   if (host === undefined) return { iceServers: [] };
 
   const address = `${host}:${settings.port}`;
   const iceServers: IceServer[] = [{ urls: [`stun:${address}`] }];
 
-  if (settings.username !== undefined && settings.password !== undefined) {
+  if (settings.secret !== undefined) {
     iceServers.push({
       // UDP가 막힌 경로를 대비해 TCP도 함께 준다.
       urls: [`turn:${address}?transport=udp`, `turn:${address}?transport=tcp`],
-      username: settings.username,
-      credential: settings.password,
+      ...issueTurnCredential(settings.secret, settings.credentialTtl, nowMs),
     });
   }
   return { iceServers };

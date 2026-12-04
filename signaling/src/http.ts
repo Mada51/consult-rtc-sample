@@ -8,6 +8,8 @@ export interface HttpOptions {
   turn: TurnSettings;
   /** 웹 정적 파일 디렉터리. 없으면 /config와 /healthz만 응답한다. */
   webRoot: string | undefined;
+  /** 현재 시각(ms). TURN 자격증명의 만료 시각을 세는 데 쓴다. 기본은 Date.now다. */
+  now?: () => number;
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown, head: boolean): void {
@@ -70,6 +72,7 @@ async function serveStatic(
 
 /** /config, /healthz, 정적 파일을 처리하는 요청 핸들러를 만든다. */
 export function createRequestHandler(options: HttpOptions) {
+  const now = options.now ?? Date.now;
   return (req: IncomingMessage, res: ServerResponse): void => {
     const head = req.method === 'HEAD';
     if (req.method !== 'GET' && !head) {
@@ -91,7 +94,8 @@ export function createRequestHandler(options: HttpOptions) {
       return;
     }
     if (pathname === '/config') {
-      sendJson(res, 200, buildIceConfig(options.turn, req.headers.host), head);
+      // 요청마다 새로 서명한다. 응답은 sendJson이 no-store로 내보내 캐시에 남지 않는다.
+      sendJson(res, 200, buildIceConfig(options.turn, req.headers.host, now()), head);
       return;
     }
     if (options.webRoot === undefined) {

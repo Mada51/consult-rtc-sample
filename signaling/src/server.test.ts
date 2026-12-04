@@ -99,7 +99,7 @@ describe('시그널링 서버', () => {
   beforeEach(async () => {
     clients = [];
     server = createSignalingServer({
-      turn: { host: undefined, port: 3478, username: undefined, password: undefined },
+      turn: { host: undefined, port: 3478, secret: undefined, credentialTtl: 3600 },
       webRoot: undefined,
     });
     port = await server.listen(0, '127.0.0.1');
@@ -309,7 +309,7 @@ describe('시그널링 서버', () => {
     beforeEach(async () => {
       fastClients = [];
       fast = createSignalingServer({
-        turn: { host: undefined, port: 3478, username: undefined, password: undefined },
+        turn: { host: undefined, port: 3478, secret: undefined, credentialTtl: 3600 },
         webRoot: undefined,
         heartbeatMs: HEARTBEAT_MS,
       });
