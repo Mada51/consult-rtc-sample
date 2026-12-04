@@ -74,7 +74,7 @@ docker compose down
 | 쿼리 | 뜻 |
 | --- | --- |
 | `room` | 방 이름. 영문자, 숫자, `_`, `-`만 1~64자 |
-| `role` | `agent`(상담원) 또는 `customer`(고객). 한 방에 역할마다 한 명 |
+| `role` | `agent`(상담원) 또는 `customer`(고객). 한 방에 역할마다 한 명. 같은 역할로 또 입장하면 먼저 있던 연결이 방에서 밀려난다 |
 | `relay=1` | TURN relay 경로만 쓰도록 강제한다 |
 
 ### 설정
@@ -139,11 +139,127 @@ npm run dev --workspace signaling
 npm run dev --workspace web
 ```
 
+## 품질 지표
+
+통화 화면은 1초마다 `RTCPeerConnection.getStats()`를 읽어 품질 지표를 모은다. **품질 지표 내려받기**를 누르면 그때까지 모은 값을 JSON 파일로 받는다. 파일 이름은 `consult-stats-<방>-<역할>-<시작 시각>.json`이다.
+
+- 버튼은 측정값이 하나라도 있어야 누를 수 있다. 측정은 상대가 들어와 협상을 시작한 뒤부터 한다. 혼자 기다리는 동안에는 쌓이지 않는다.
+- 통화 중에 상대가 나갔다 들어오면 `RTCPeerConnection`이 새로 만들어진다. 수집은 새 연결을 따라가고, 앞서 모은 값은 그대로 둔다. 어느 연결의 값인지는 `connection`으로 구분한다.
+- 퇴장해도(연결 실패나 시간 초과로 나가진 경우 포함) 모은 값은 남아 있어 받을 수 있다. 다시 입장하면 그때 지운다. 값은 탭의 메모리에만 있어서 페이지를 새로 고치거나 닫아도 사라진다.
+- 양쪽이 각자 자기 쪽 값을 모은다. 상담원과 고객의 파일을 따로 받는다.
+
+### 파일 형식
+
+| 필드 | 타입 | 단위 | 뜻 |
+| --- | --- | --- | --- |
+| `roomId` | 문자열 | | 방 이름 |
+| `role` | 문자열 | | `agent` 또는 `customer` |
+| `relay` | 불리언 | | `?relay=1`로 TURN relay를 강제했는지 |
+| `startedAt` | 문자열 | ISO 8601 UTC | 입장한 시각 |
+| `intervalMs` | 숫자 | ms | 측정 주기. `1000` |
+| `samples` | 배열 | | 측정값. 시간순 |
+
+`samples`의 원소 하나가 측정 한 번이다.
+
+| 필드 | 타입 | 단위 | 뜻 |
+| --- | --- | --- | --- |
+| `time` | 문자열 | ISO 8601 UTC | 측정 시각 |
+| `elapsedMs` | 숫자 | ms | `startedAt`부터 흐른 시간 |
+| `connection` | 숫자 | | 몇 번째 `RTCPeerConnection`인지. 1부터 시작하고, 상대가 나가 연결을 새로 만들면 1 늘어난다 |
+| `connectionState` | 문자열 | | 측정할 때의 `connectionState`. `connecting`, `connected`, `disconnected`, `failed` |
+| `rttMs` | 숫자 또는 null | ms | 선택된 candidate pair의 최근 왕복 시간 |
+| `candidatePair` | 객체 또는 null | | 선택된 candidate pair. 아직 고르지 않았으면 null |
+| `candidatePair.localType`, `remoteType` | 문자열 또는 null | | 내 쪽과 상대 쪽 candidate 종류. `host`, `srflx`, `prflx`, `relay` |
+| `candidatePair.protocol` | 문자열 또는 null | | 내 쪽 candidate의 전송 프로토콜. `udp`, `tcp` |
+| `inbound.audio`, `inbound.video` | 객체 | | 받는 오디오, 비디오 |
+| `outbound.audio`, `outbound.video` | 객체 | | 보내는 오디오, 비디오 |
+
+`inbound.audio`와 `inbound.video`의 필드다.
+
+| 필드 | 단위 | 뜻 |
+| --- | --- | --- |
+| `bitrateBps` | bit/s | 앞 측정부터 지금까지의 평균 수신 비트레이트 |
+| `lossRate` | 0~1 | 앞 측정부터 지금까지의 손실률. 잃은 패킷 ÷ (잃은 패킷 + 받은 패킷) |
+| `jitterMs` | ms | 수신 지터 |
+| `packetsReceived` | 개 | 받은 패킷 누적 |
+| `packetsLost` | 개 | 잃은 패킷 누적. 늦게 온 패킷이 있으면 줄어들 수 있다 |
+| `framesDecoded` | 개 | 비디오만. 디코딩한 프레임 누적 |
+| `framesPerSecond` | 프레임/s | 비디오만. 앞 측정부터 지금까지 디코딩한 초당 프레임 |
+| `framesDropped` | 개 | 비디오만. 버린 프레임 누적 |
+
+`outbound.audio`와 `outbound.video`의 필드다.
+
+| 필드 | 단위 | 뜻 |
+| --- | --- | --- |
+| `bitrateBps` | bit/s | 앞 측정부터 지금까지의 평균 송신 비트레이트 |
+| `lossRate` | 0~1 | 상대가 마지막 RTCP 수신 보고에서 알린 손실률. 보고 주기가 측정 주기와 달라 같은 값이 이어질 수 있다 |
+| `jitterMs` | ms | 상대가 RTCP 수신 보고에서 알린 지터 |
+| `packetsSent` | 개 | 보낸 패킷 누적 |
+| `framesEncoded` | 개 | 비디오만. 인코딩한 프레임 누적 |
+| `framesPerSecond` | 프레임/s | 비디오만. 앞 측정부터 지금까지 인코딩한 초당 프레임 |
+
+숫자 필드는 모두 계산할 수 없으면 `null`이다. `0`은 측정한 값이 0이라는 뜻이다.
+
+| `null`인 경우 | 해당 필드 |
+| --- | --- |
+| 연결마다 첫 측정. 뺄 앞 측정이 없다 | `bitrateBps`, 수신 `lossRate`, `framesPerSecond` |
+| 스트림이 없다. 마이크나 카메라가 없는 쪽의 `outbound`와 그 상대의 `inbound` | 그 방향과 종류의 모든 필드 |
+| 누적 값이 앞 측정보다 줄었다 | 그 값으로 계산하는 필드 |
+| 앞 측정부터 받은 패킷도 잃은 패킷도 없다 | 수신 `lossRate` |
+| 상대의 RTCP 수신 보고가 아직 오지 않았다 | 송신 `lossRate`, `jitterMs` |
+| candidate pair를 아직 고르지 않았다 | `rttMs`, `candidatePair` |
+
+누적 값은 `connection`이 바뀌면 0부터 다시 센다. 통화 전체의 손실률을 구할 때는 `connection`별로 나눠 계산한다.
+
+```json
+{
+  "roomId": "demo",
+  "role": "agent",
+  "relay": false,
+  "startedAt": "2026-12-04T06:28:15.640Z",
+  "intervalMs": 1000,
+  "samples": [
+    {
+      "time": "2026-12-04T06:28:21.745Z",
+      "elapsedMs": 6105,
+      "connection": 1,
+      "connectionState": "connected",
+      "rttMs": 1,
+      "candidatePair": { "localType": "host", "remoteType": "host", "protocol": "udp" },
+      "inbound": {
+        "audio": { "bitrateBps": 25175, "lossRate": 0, "jitterMs": 0, "packetsReceived": 283, "packetsLost": 0 },
+        "video": {
+          "bitrateBps": 507748,
+          "lossRate": 0,
+          "jitterMs": 0,
+          "packetsReceived": 396,
+          "packetsLost": 0,
+          "framesDecoded": 112,
+          "framesPerSecond": 20,
+          "framesDropped": 0
+        }
+      },
+      "outbound": {
+        "audio": { "bitrateBps": 25087, "lossRate": 0, "jitterMs": 0.27, "packetsSent": 283 },
+        "video": {
+          "bitrateBps": 511324,
+          "lossRate": 0,
+          "jitterMs": 1.522,
+          "packetsSent": 393,
+          "framesEncoded": 112,
+          "framesPerSecond": 20
+        }
+      }
+    }
+  ]
+}
+```
+
 ## 테스트 방법
 
 | 명령 | 내용 | 스택 필요 |
 | --- | --- | --- |
-| `npm test` | 단위·통합 테스트(vitest). 메시지 검증, 방 상태머신, HTTP 핸들러, WebSocket 중계, 쿼리 파싱 | 아니오 |
+| `npm test` | 단위·통합 테스트(vitest). 메시지 검증, 방 상태머신, HTTP 핸들러, WebSocket 중계, 쿼리 파싱, 품질 지표 계산 | 아니오 |
 | `npm run typecheck` | TypeScript strict 타입 검사 | 아니오 |
 | `npm run e2e` | Playwright E2E | 예 |
 
@@ -161,8 +277,11 @@ E2E는 가짜 카메라와 마이크를 쓰는 Chromium에서 페이지 두 개�
 
 - 양쪽 `RTCPeerConnection`의 `connectionState`가 `connected`
 - 양쪽이 받은 영상의 `framesDecoded`가 0보다 큼
-- 같은 역할로 다시 입장하면 `ROLE_TAKEN`으로 거절됨
+- 같은 역할로 다시 입장하면 먼저 있던 탭이 `REPLACED`로 밀려나고 나중에 들어온 탭이 그 자리에서 기다림
 - 한쪽에 마이크가 없어도 통화가 되고, 마이크가 없는 쪽도 상대의 소리를 받음
+- 통화 중에 내려받은 품질 지표 파일이 JSON으로 읽히고, 측정값이 2개 이상이며, 마지막 측정값의 수신 비디오 `framesDecoded`가 0보다 크고 비트레이트가 숫자
+- 마이크가 없는 쪽의 송신 오디오 지표와 그 상대의 수신 오디오 지표가 `null`
+- 상대가 바뀌면 지표 수집이 새 연결을 따라가고 앞서 모은 값이 남음
 
 실패하면 양쪽의 화면 상태, 연결 상태, 콘솔 기록, trace가 보고서에 붙는다. 보고서는 아래 명령으로 연다.
 
@@ -185,6 +304,7 @@ GitHub Actions(`.github/workflows/ci.yml`)가 main 대상 PR과 main push마다 
 - **Windows Chrome에서 TURN 경로는 확인하지 않았다.** WSL 안의 헤드리스 Chromium에서는 `localhost:3478`로 relay 연결이 됐다. 4단계에서 확인한다.
 - **TURN 자격증명은 `/config`에 닿는 누구나 받는다.** 인증이 없어서다. 자격증명이 `TURN_CREDENTIAL_TTL` 뒤에 만료되어 새어 나간 값을 오래 쓰지는 못하지만, 접속을 막는 수단은 아니다. `username`의 라벨이 고정이라 사용자별로 구분하거나 끊을 수도 없다.
 - **coturn의 `use-auth-secret` 인증을 자동으로 검증하는 테스트가 없다.** 기본 E2E는 TURN을 거치지 않는다. C3 작업 중에 `?relay=1`로 두 탭을 손으로 한 번 연결해 양쪽 모두 relay 경로(`relay->relay`)로 통화되는 것만 확인했다. 정식 검증은 4단계 I2의 relay 강제 E2E에서 한다.
-- **재접속이 없다.** 시그널링 연결이 끊기거나, 상대와의 연결이 실패하거나, 30초 안에 연결되지 않으면 오류를 보여 주고 방에서 나간다. 다시 입장해야 한다. 같은 역할의 중복 입장은 `ROLE_TAKEN`으로 거절한다. 서버는 30초마다 ping을 보내 응답 없는 연결을 정리한다(최대 60초). 그 전에 같은 역할로 다시 입장하면 거절되는데, C1에서 예전 연결을 교체하도록 바꾼다. 자동 재접속은 넣지 않는다.
+- **자동 재접속이 없다.** 시그널링 연결이 끊기거나, 상대와의 연결이 실패하거나, 30초 안에 연결되지 않으면 오류를 보여 주고 방에서 나간다. 사용자가 다시 입장해야 한다. 서버는 30초마다 ping을 보내 응답 없는 연결을 정리하는데(최대 60초), 그 전에 같은 역할로 다시 입장해도 된다. 예전 연결은 방에서 밀려나고 상대는 새 연결과 다시 협상한다.
+- **방 이름을 아는 사람은 상대를 밀어낼 수 있다.** 인증이 없어서 같은 방에 같은 역할로 입장하면 누구든 먼저 있던 연결을 대신한다. 밀려난 쪽은 `REPLACED` 오류를 보고 방에서 나간다. 이 샘플에서는 받아들인다.
 - **같은 PC에서만 접속된다.** 인증과 TLS가 없고 개발용 `TURN_SECRET`이 저장소에 공개되어 있어, compose가 기본으로 포트를 `127.0.0.1`에만 연다. `BIND_ADDRESS`로 열 수는 있지만 시험용이다. 다른 기기에서 실제로 쓰려면 인증, https, coturn의 `denied-peer-ip` 설정이 필요하다.
 - **1:1 통화만 된다.** SFU, 녹화, 모바일, 다자 통화, 운영 배포는 범위 밖이다.

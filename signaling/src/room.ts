@@ -3,8 +3,6 @@ import type { ErrorCode, Role } from './protocol.js';
 /** 방 상태. 인원수로 정해진다: 0명, 1명, 2명. */
 export type RoomState = 'EMPTY' | 'WAITING' | 'ACTIVE';
 
-export const ROOM_CAPACITY = 2;
-
 export interface Member {
   clientId: string;
   roomId: string;
@@ -12,7 +10,14 @@ export interface Member {
 }
 
 export type JoinResult =
-  | { ok: true; member: Member; peer: Member | undefined }
+  | {
+      ok: true;
+      member: Member;
+      /** 방에 있는 상대(다른 role). 없으면 undefined. */
+      peer: Member | undefined;
+      /** 같은 role이라 이번 입장으로 방에서 밀려난 멤버. 교체가 없었으면 undefined. */
+      replaced: Member | undefined;
+    }
   | { ok: false; code: ErrorCode };
 
 export interface LeaveResult {
@@ -34,16 +39,17 @@ export class RoomManager {
     if (this.members.has(clientId)) return { ok: false, code: 'BAD_MESSAGE' };
 
     const occupants = this.rooms.get(roomId) ?? [];
-    // 만석 판정이 먼저다. 2명인 방은 두 role이 모두 차 있어서
-    // 순서를 바꾸면 세 번째 입장이 항상 ROLE_TAKEN이 된다.
-    if (occupants.length >= ROOM_CAPACITY) return { ok: false, code: 'ROOM_FULL' };
-    if (occupants.some((m) => m.role === role)) return { ok: false, code: 'ROLE_TAKEN' };
+    // 같은 role이 이미 있으면 거절하지 않고 교체한다. 끊긴 줄 모르고 남아 있는 예전 연결이
+    // 다시 입장하는 사람을 막지 않게 하기 위해서다. 한 방에 role마다 한 명이라
+    // 교체하고 나면 남는 것은 많아야 상대 한 명이고, 방이 2명을 넘지 않는다.
+    const replaced = occupants.find((m) => m.role === role);
+    if (replaced !== undefined) this.members.delete(replaced.clientId);
+    const peer = occupants.find((m) => m.role !== role);
 
     const member: Member = { clientId, roomId, role };
-    const peer = occupants[0];
-    this.rooms.set(roomId, [...occupants, member]);
+    this.rooms.set(roomId, peer === undefined ? [member] : [peer, member]);
     this.members.set(clientId, member);
-    return { ok: true, member, peer };
+    return { ok: true, member, peer, replaced };
   }
 
   /** 방에 없던 연결이면 undefined를 돌려준다. */

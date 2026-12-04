@@ -9,7 +9,10 @@ export const WS_PATH = '/ws';
 export const ROLES = ['agent', 'customer'] as const;
 export type Role = (typeof ROLES)[number];
 
-export const ERROR_CODES = ['ROOM_FULL', 'ROLE_TAKEN', 'BAD_MESSAGE'] as const;
+/**
+ * BAD_MESSAGE: 메시지를 거절했다. REPLACED: 같은 role의 다른 연결이 입장해 방에서 밀려났다.
+ */
+export const ERROR_CODES = ['BAD_MESSAGE', 'REPLACED'] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
 /** roomId 형식: 영문자, 숫자, `_`, `-`만 1~64자. */
