@@ -83,7 +83,7 @@ Claude 앱의 Chat → Code 로컬 → Code 클라우드 → Code 로컬 → Cha
 | signaling (HTTP, WebSocket `/ws`, 웹 정적 파일) | 8080/tcp |
 | coturn | 3478/udp, 3478/tcp |
 
-compose는 이 포트들을 호스트의 `BIND_ADDRESS`(기본 `127.0.0.1`)에만 연다. 인증이 없고 개발용 TURN 계정이 저장소에 공개되어 있기 때문이다.
+compose는 이 포트들을 호스트의 `BIND_ADDRESS`(기본 `127.0.0.1`)에만 연다. 인증이 없고 개발용 TURN 공유 비밀키(`TURN_SECRET`)가 저장소에 공개되어 있기 때문이다. 이 비밀키를 아는 사람은 TURN 자격증명을 스스로 만들 수 있다.
 
 ## 4. 저장소 구조
 
@@ -111,7 +111,7 @@ consult-rtc-sample/
 - E2E는 `docker compose up`으로 띄운 스택을 대상으로 한다.
 - 브라우저에는 `--use-fake-device-for-media-stream`, `--use-fake-ui-for-media-stream` 플래그를 준다.
 - 환경변수 `CHROME_PATH`가 있으면 그 실행 파일을 쓰고, 없으면 Playwright가 내려받은 Chromium을 쓴다. 클라우드 VM에는 Chrome이 설치되어 있고 이 변수로 경로를 준다. 거기서는 Playwright 브라우저 내려받기가 막혀 있을 수 있다.
-- 주소에 `?relay=1`을 붙이면 `iceTransportPolicy: 'relay'`로 TURN을 강제한다. relay E2E는 4단계(로컬)에서만 필수다.
+- 주소에 `?relay=1`을 붙이면 `iceTransportPolicy: 'relay'`로 TURN을 강제한다. 스택 한 대 안의 relay 경로와 coturn 인증은 `npm run e2e`의 `e2e/tests/relay.spec.ts`가 CI와 클라우드에서도 확인한다(C3). LAN이나 외부 주소를 거치는 relay 경로만 4단계(로컬)에 남는다.
 
 ## 6. 작업 분해
 
@@ -253,21 +253,28 @@ consult-rtc-sample/
 | `signaling/src/server.test.ts` | `createSignalingServer`에 넘기는 TURN 설정 리터럴의 필드 이름 2곳만. `TurnSettings`의 필드가 바뀌어 타입 검사가 깨지기 때문이다. 테스트 내용은 고치지 않는다 |
 | `coturn/turnserver.conf`, `docker-compose.yml`의 coturn `entrypoint` | 인증 방식, 빈 `TURN_SECRET` 차단 |
 | `.env.example`, `README.md`, `CLAUDE.md` | 위 문서 항목 |
+| `e2e/tests/relay.spec.ts` (새 파일) | relay 경로와 coturn 인증 E2E. C1, C2를 main에 병합한 뒤에 더했다 |
+| `e2e/tests/helpers.ts` | 더하기만 한다. `join`의 `relay` 옵션, `recordIceErrors`, `peerSnapshot`의 `iceGatheringState`·`localRelayCandidates`·`iceErrors`. 기존 호출은 그대로 동작한다 |
 
-`signaling/src/room.ts`, `messages.ts`, `server.ts`, `protocol.ts`와 `web/`, `e2e/`는 고치지 않는다.
+`signaling/src/room.ts`, `messages.ts`, `server.ts`, `protocol.ts`와 `web/`, `e2e/`의 다른 파일은 고치지 않는다.
 
 완료 기준:
 
 - 단위 테스트: 고정한 비밀키, 시각, TTL에서 `username`과 `credential`이 미리 계산해 둔 값과 같다. 만료 시각이 요청 시각 더하기 TTL이다. `TURN_SECRET`이 없으면 STUN만 준다. `TURN_SECRET`의 앞뒤 공백은 그대로 남는다. `TURN_CREDENTIAL_TTL`이 숫자가 아니거나 1~86400을 벗어나면 시작할 때 오류다.
 - compose: `TURN_SECRET`이 비어 있으면 coturn이 이유를 한 줄 남기고 0이 아닌 코드로 끝난다. 값이 있으면 `"--static-auth-secret=$$TURN_SECRET"` 인자로 뜬다. 자동 테스트는 없고 손으로 확인한다.
-- 기존 E2E 통과. 다만 기본 E2E는 TURN을 거치지 않아 coturn 쪽 설정이 맞는지는 판정하지 못한다. 클라우드에서는 coturn 인증을 검증하지 않는다. PR 설명에 "relay 경로 미검증"을 적고, 검증은 4단계 I2에서 한다.
+- 기존 E2E 통과. 기존 통화 테스트는 TURN을 거치지 않아 coturn 쪽 설정이 맞는지 판정하지 못한다. 그래서 아래 relay E2E를 더했다.
+- relay E2E(`e2e/tests/relay.spec.ts`): 처음에는 이 검증을 4단계 I2로 미뤘다. 클라우드 세션과 CI에서도 한 호스트 안의 relay 연결이 되는 것을 확인해 E2E로 옮겼다.
+  - 받아들이는 경우: 양쪽이 `?relay=1`로 입장하면 `connected`가 되고, 양쪽의 선택된 candidate pair가 `relay->relay`이며, 양쪽 수신 비디오의 `framesDecoded`가 0보다 크다.
+  - 거절하는 경우: `/config` 응답의 `credential`을 다른 비밀키로 서명한 값으로 바꿔치기한 참가자는 coturn에서 401을 받고 relay candidate를 하나도 얻지 못하며, 통화가 `connected`에 이르지 않는다. 같은 통화의 상대(올바른 `credential`)는 relay candidate를 받는다. 양쪽의 후보 수집이 끝나면 판정하고, 30초 연결 제한을 기다리지 않는다.
+  - TURN이 없는 스택(`/config`에 TURN이 없거나 coturn이 죽은 스택)에서는 건너뛰지 않고 실패한다.
+  - 범위 밖: LAN이나 외부 주소를 거치는 경로(`BIND_ADDRESS`, `TURN_HOST`), 만료된 자격증명. 4단계에 남긴다.
 
 ### 4단계: Code 로컬
 
 | ID | 작업 | 완료 기준 |
 | --- | --- | --- |
 | I1 | PR 3건 병합 후 전체 검증 | `npm test`, `npm run e2e` 통과 |
-| I2 | relay 강제 E2E. C3의 coturn 인증도 여기서 처음 검증한다. LAN 주소로 시험할 때는 `.env`에 `BIND_ADDRESS=0.0.0.0`과 `TURN_HOST=<이 PC의 LAN 주소>`를 적고, 끝나면 되돌린다 | `?relay=1`로 연결되고, 선택된 candidate pair가 relay 타입 |
+| I2 | LAN 주소를 거치는 relay 경로 시험. 한 호스트 안의 relay 경로와 coturn 인증은 C3의 E2E(`e2e/tests/relay.spec.ts`)가 이미 확인하므로, 여기에는 LAN 주소 시험이 남는다. `.env`에 `BIND_ADDRESS=0.0.0.0`과 `TURN_HOST=<이 PC의 LAN 주소>`를 적고, 끝나면 되돌린다. 만료된 자격증명을 coturn이 거절하는지도 여기서 본다 | `TURN_HOST`가 LAN 주소인 스택에서 `?relay=1`로 연결되고, 선택된 candidate pair가 relay 타입 |
 | I3 | 실물 확인 | Windows Chrome 탭 2개에서 실제 카메라로 통화 |
 | I4 | 손실 주입 (선택) | 손실·지연을 준 상태의 지표 JSON 확보 |
 

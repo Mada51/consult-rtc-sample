@@ -43,5 +43,6 @@
 
 - E2E 브라우저: `CHROME_PATH`가 있으면 그 실행 파일을 쓰고, 없으면 Playwright Chromium을 쓴다.
 - 가짜 미디어 플래그: `--use-fake-device-for-media-stream`, `--use-fake-ui-for-media-stream`
-- 클라우드 세션에서는 외부 TURN, UDP 경로 검증을 시도하지 않는다. relay 검증은 로컬에서 한다.
+- 한 호스트 안의 relay 경로(브라우저와 coturn이 같은 호스트)와 coturn 인증은 `npm run e2e`의 `e2e/tests/relay.spec.ts`가 검증한다. 클라우드 세션과 CI에서도 돈다.
+- 클라우드 세션에서는 외부 TURN, LAN이나 외부 주소를 거치는 경로(`BIND_ADDRESS`, `TURN_HOST`)의 검증을 시도하지 않는다. 그 검증만 로컬에서 한다.
 - 로컬 개발 환경은 WSL2 Ubuntu와 Docker Desktop(WSL 통합)이다.

@@ -282,6 +282,10 @@ E2E는 가짜 카메라와 마이크를 쓰는 Chromium에서 페이지 두 개�
 - 통화 중에 내려받은 품질 지표 파일이 JSON으로 읽히고, 측정값이 2개 이상이며, 마지막 측정값의 수신 비디오 `framesDecoded`가 0보다 크고 비트레이트가 숫자
 - 마이크가 없는 쪽의 송신 오디오 지표와 그 상대의 수신 오디오 지표가 `null`
 - 상대가 바뀌면 지표 수집이 새 연결을 따라가고 앞서 모은 값이 남음
+- 양쪽이 `?relay=1`로 입장하면 통화가 되고, 양쪽의 선택된 candidate pair가 `relay->relay`이며, 양쪽이 받은 영상의 `framesDecoded`가 0보다 큼
+- `/config`가 준 `credential`을 다른 비밀키로 서명한 값으로 바꿔치기한 참가자는 coturn에서 401을 받아 relay candidate를 하나도 얻지 못하고, 통화가 `connected`에 이르지 않음
+
+마지막 두 항목(`e2e/tests/relay.spec.ts`)은 TURN이 있는 스택이 필요하다. `TURN_SECRET`이 비어 `/config`에 TURN이 없거나 coturn이 떠 있지 않으면 건너뛰지 않고 실패한다. 브라우저와 coturn이 같은 호스트에 있는 경로만 본다.
 
 실패하면 양쪽의 화면 상태, 연결 상태, 콘솔 기록, trace가 보고서에 붙는다. 보고서는 아래 명령으로 연다.
 
@@ -303,7 +307,7 @@ GitHub Actions(`.github/workflows/ci.yml`)가 main 대상 PR과 main push마다 
 - **relay 주소가 컨테이너 내부 주소라 양쪽 모두 relay인 경로만 동작한다.** coturn에 `external-ip`를 두지 않았고 relay 포트(49160~49200/udp)도 호스트에 열지 않았다. `?relay=1`을 양쪽에 붙이면 같은 coturn 안에서 이어지지만, 한쪽만 relay를 쓰는 경로는 연결되지 않는다.
 - **Windows Chrome에서 TURN 경로는 확인하지 않았다.** WSL 안의 헤드리스 Chromium에서는 `localhost:3478`로 relay 연결이 됐다. 4단계에서 확인한다.
 - **TURN 자격증명은 `/config`에 닿는 누구나 받는다.** 인증이 없어서다. 자격증명이 `TURN_CREDENTIAL_TTL` 뒤에 만료되어 새어 나간 값을 오래 쓰지는 못하지만, 접속을 막는 수단은 아니다. `username`의 라벨이 고정이라 사용자별로 구분하거나 끊을 수도 없다.
-- **coturn의 `use-auth-secret` 인증을 자동으로 검증하는 테스트가 없다.** 기본 E2E는 TURN을 거치지 않는다. C3 작업 중에 `?relay=1`로 두 탭을 손으로 한 번 연결해 양쪽 모두 relay 경로(`relay->relay`)로 통화되는 것만 확인했다. 정식 검증은 4단계 I2의 relay 강제 E2E에서 한다.
+- **relay 경로는 한 호스트 안에서만 검증한다.** E2E(`e2e/tests/relay.spec.ts`)가 coturn의 `use-auth-secret` 인증과 relay 통화를 확인하지만, 브라우저와 coturn이 같은 호스트에 있는 경로뿐이다. LAN 주소(`BIND_ADDRESS`, `TURN_HOST`)를 거치는 경로와, 만료된 자격증명을 coturn이 거절하는지는 확인하지 않았다. 4단계 I2에서 한다.
 - **자동 재접속이 없다.** 시그널링 연결이 끊기거나, 상대와의 연결이 실패하거나, 30초 안에 연결되지 않으면 오류를 보여 주고 방에서 나간다. 사용자가 다시 입장해야 한다. 서버는 30초마다 ping을 보내 응답 없는 연결을 정리하는데(최대 60초), 그 전에 같은 역할로 다시 입장해도 된다. 예전 연결은 방에서 밀려나고 상대는 새 연결과 다시 협상한다.
 - **방 이름을 아는 사람은 상대를 밀어낼 수 있다.** 인증이 없어서 같은 방에 같은 역할로 입장하면 누구든 먼저 있던 연결을 대신한다. 밀려난 쪽은 `REPLACED` 오류를 보고 방에서 나간다. 이 샘플에서는 받아들인다.
 - **같은 PC에서만 접속된다.** 인증과 TLS가 없고 개발용 `TURN_SECRET`이 저장소에 공개되어 있어, compose가 기본으로 포트를 `127.0.0.1`에만 연다. `BIND_ADDRESS`로 열 수는 있지만 시험용이다. 다른 기기에서 실제로 쓰려면 인증, https, coturn의 `denied-peer-ip` 설정이 필요하다.
