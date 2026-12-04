@@ -63,7 +63,8 @@ ensure_daemon() {
 
 # ---- 2. 429에만 다시 시도 ----
 
-# 명령을 실행하고 출력을 그대로 보여 준다. 실패했고 출력에 429가 있으면 간격을 두고 다시 시도한다.
+# 명령을 실행하고 출력을 그대로 보여 준다. 실패했고 출력에 429(toomanyrequests, Too Many Requests)가
+# 있으면 간격을 두고 다시 시도한다. 숫자 429만으로는 판단하지 않는다. 빌드 출력의 시각에도 나온다.
 # 다른 실패(없는 이미지, 빌드 오류, 프록시의 403)는 다시 해도 같으므로 바로 실패로 끝낸다.
 retry_on_429() {
   local attempt=1 status output
@@ -75,7 +76,7 @@ retry_on_429() {
       rm -f "$output"
       return 0
     fi
-    if ! grep -qiE 'toomanyrequests|too many requests|\b429\b' "$output"; then
+    if ! grep -qiE 'toomanyrequests|too many requests' "$output"; then
       rm -f "$output"
       return "$status"
     fi
