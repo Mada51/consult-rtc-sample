@@ -157,4 +157,5 @@ C1과 C3는 둘 다 `signaling/`을 건드리므로 파일을 나눈다. C3는 T
 | --- | --- |
 | 클라우드 세션의 의존성 설치 방식 (SessionStart 훅 또는 환경 setup script) | 3단계 |
 | 클라우드 VM 안에서 E2E의 미디어 연결이 실제로 통과하는지 | 3단계 |
-| WSL2와 Docker Desktop 환경에서 Windows Chrome이 coturn에 닿는 경로 | 4단계 |
+| WSL2와 Docker Desktop 환경에서 Windows Chrome이 coturn에 닿는 경로. 2단계에서 WSL 안의 헤드리스 Chromium은 `localhost:3478`로 relay 연결이 됐고, Windows Chrome은 확인하지 않았다 | 4단계 (I2, I3) |
+| 한쪽만 relay인 경로를 지원할지. 지금은 coturn에 `external-ip`가 없어 relay 주소가 컨테이너 내부 주소라서 양쪽 모두 relay인 경로(`?relay=1`)만 동작한다. I2는 이 경로로 검증할 수 있다. 지원하려면 `external-ip` 설정과 relay 포트(49160~49200/udp) 공개가 필요하다 | 4단계 (I2) |
