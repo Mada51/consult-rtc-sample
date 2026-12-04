@@ -44,8 +44,9 @@ jobs:
         run: npx playwright install chromium
 
       # E2E 첫 페이지 이동이 net::ERR_NETWORK_CHANGED로 한 번 실패했다(PLAN의 H1-B).
-      # Chrome은 호스트의 주소가 바뀌면 맺는 중인 연결을 이 오류로 끊는다. 러너에서 그때 무엇이
-      # 바뀌었는지는 확인하지 못했다. 다시 생기면 대조할 수 있게 스택 기동부터 E2E가 끝날 때까지
+      # Chrome은 호스트의 주소가 바뀌면 맺는 중인 연결을 이 오류로 끊는다. 러너에서는 스택을 띄운 지
+      # 1~2초 사이에 veth와 브리지에 IPv6 link-local 주소가 붙는데, 그것이 원인인지는 재현하지 못했다.
+      # 다시 생기면 trace의 page.goto 시각과 맞춰 볼 수 있게, 스택 기동부터 E2E가 끝날 때까지
       # 호스트의 주소와 링크 변화를 시각과 함께 기록한다.
       - name: 네트워크 변화 기록 시작
         run: nohup ip -ts monitor label link address > "$RUNNER_TEMP/network-changes.log" 2>&1 &
@@ -60,24 +61,6 @@ jobs:
       - name: E2E
         timeout-minutes: 10
         run: npm run e2e
-
-      # 임시(H1-B): 실패가 났던 러너에서 재현 절차를 돌려 원인을 확인한다. 확인이 끝나면 지운다.
-      # 실패를 세는 것이 목적이라 이 단계는 실패로 끝내지 않는다.
-      - name: (임시) 스택 기동 직후 E2E 40번
-        timeout-minutes: 15
-        env:
-          COLD_START_OUT: ${{ runner.temp }}/cold-start
-        run: |
-          scripts/e2e-cold-start-loop.sh 40 || true
-          for log in "$COLD_START_OUT"/*.e2e.log; do
-            if grep -qE '[0-9]+ failed$' "$log"; then
-              echo "::group::실패한 회차 $(basename "$log")"
-              grep -v 'pw:api' "$log" | head -n 60
-              grep -E 'pw:api.*(goto|navigating)' "$log" | head -n 8
-              grep -E '\[ADDR\]' "${log%.e2e.log}.network.log" || true
-              echo "::endgroup::"
-            fi
-          done
 
       # 통과한 실행과 실패한 실행을 견줄 수 있게 항상 출력한다. 시각은 러너의 현지 시각(UTC)이라
       # 단계 로그의 시각과 바로 맞춰 볼 수 있다.
