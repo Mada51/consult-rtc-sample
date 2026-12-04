@@ -12,12 +12,21 @@
 
 ## 명령
 
-L1에서 아래 명령이 동작하도록 만든다. 이후 작업은 이 명령을 그대로 쓴다.
+모두 저장소 루트에서 실행한다.
 
 - 설치: `npm ci`
-- 단위 테스트: `npm test`
+- 단위 테스트: `npm test`. signaling과 web의 vitest를 돌린다. 스택 없이 동작한다.
+- 타입 검사: `npm run typecheck`
+- 빌드: `npm run build`. 결과는 `signaling/dist`, `web/dist`에 생긴다.
 - 스택 기동과 종료: `docker compose up -d --build`, `docker compose down`
-- E2E: `npm run e2e` (스택을 띄운 뒤 실행)
+  - signaling(웹 화면 포함)은 8080, coturn은 3478(UDP, TCP)에 뜬다.
+  - TURN 계정은 `.env.example`에서 읽는다. 값을 바꿀 때만 `.env`를 만들어 덮어쓴다.
+- E2E: `npm run e2e`
+  - 스택을 먼저 띄운다. 떠 있지 않으면 테스트 전에 `/healthz` 확인에서 이유를 알리고 실패한다.
+  - `CHROME_PATH`가 없으면 Playwright Chromium이 필요하다. 처음 한 번 `npx playwright install chromium`으로 내려받는다.
+  - Linux에서 Chromium이 라이브러리 부족으로 뜨지 않으면 `sudo npx playwright install-deps chromium`을 실행한다.
+  - 다른 주소의 스택을 대상으로 하려면 `E2E_BASE_URL`을 준다. 기본은 `http://localhost:8080`이다.
+- Docker 없이 서버 실행: `npm run build` 뒤 `WEB_ROOT=web/dist node signaling/dist/index.js`
 
 ## 작업 규칙
 

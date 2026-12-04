@@ -25,7 +25,7 @@ Claude 앱의 Chat → Code 로컬 → Code 클라우드 → Code 로컬 → Cha
 ### 연결 흐름
 
 1. 클라이언트가 `/config`에서 ICE 서버 목록을 받는다.
-2. WebSocket으로 `join`을 보낸다.
+2. WebSocket(`/ws`)에 접속해 `join`을 보낸다.
 3. 두 번째 참가자가 들어오면, 먼저 들어와 있던 쪽이 offer를 만든다.
 4. 서버는 offer, answer, candidate를 상대에게 그대로 중계한다.
 5. P2P로 연결하고, 직접 연결이 안 되면 TURN relay를 쓴다.
@@ -34,14 +34,39 @@ Claude 앱의 Chat → Code 로컬 → Code 클라우드 → Code 로컬 → Cha
 
 | 방향 | 메시지 | 필드 |
 | --- | --- | --- |
-| 클라이언트 → 서버 | `join` | `roomId`, `role` (`agent` 또는 `customer`) |
-| 클라이언트 → 서버 | `offer`, `answer` | `sdp` |
-| 클라이언트 → 서버 | `candidate` | `candidate` |
+| 클라이언트 → 서버 | `join` | `roomId` (영문자, 숫자, `_`, `-`만 1~64자), `role` (`agent` 또는 `customer`) |
+| 클라이언트 → 서버 | `offer`, `answer` | `sdp` (SDP 문자열) |
+| 클라이언트 → 서버 | `candidate` | `candidate` (`RTCIceCandidateInit` 객체) |
 | 클라이언트 → 서버 | `leave` | 없음 |
 | 서버 → 클라이언트 | `joined` | `peerPresent` |
 | 서버 → 클라이언트 | `peer-joined`, `peer-left` | `role` |
 | 서버 → 클라이언트 | `offer`, `answer`, `candidate` | 상대가 보낸 내용 그대로 |
 | 서버 → 클라이언트 | `error` | `code` (`ROOM_FULL`, `ROLE_TAKEN`, `BAD_MESSAGE`) |
+
+### 메시지 규칙
+
+타입 정의의 원본은 `signaling/src/protocol.ts`이고, 아래 규칙은 `signaling/src/messages.test.ts`, `room.test.ts`, `server.test.ts`가 고정한다.
+
+- WebSocket 경로는 `/ws`다. 메시지는 텍스트 프레임 하나에 JSON 객체 하나이고, `type` 필드로 구분한다.
+- `roomId`는 정규식 `^[A-Za-z0-9_-]{1,64}$`를 만족해야 한다.
+- `candidate`의 `candidate` 필드는 문자열이어야 한다. `sdpMid`, `sdpMLineIndex`, `usernameFragment`는 없거나 null이어도 된다.
+- 서버는 검증을 통과한 메시지를 아는 필드만으로 다시 만들어 상대에게 넘긴다. 모르는 필드는 버린다.
+- `error`의 `code`는 다음과 같이 정한다.
+
+| 상황 | `code` |
+| --- | --- |
+| JSON이 아님, 모르는 `type`, 필드 형식 위반 | `BAD_MESSAGE` |
+| 방에 들어가지 않은 연결이 `offer`, `answer`, `candidate`를 보냄 | `BAD_MESSAGE` |
+| 이미 방에 있는 연결이 다시 `join`을 보냄 | `BAD_MESSAGE` |
+| 2명인 방에 `join` (role과 무관) | `ROOM_FULL` |
+| 1명인 방에 같은 role로 `join` | `ROLE_TAKEN` |
+
+- 만석 판정이 role 판정보다 먼저다.
+- 서버는 `error`를 보낸 뒤에도 연결을 끊지 않는다. 거절된 연결은 다른 방이나 다른 role로 다시 `join`할 수 있다.
+- 방에 혼자 있는 연결이 보낸 `offer`, `answer`, `candidate`는 에러 없이 버린다. 상대가 막 나간 순간에 생길 수 있는 정상 상황이다.
+- `leave`를 보내면 방에서만 나가고 연결은 유지된다. WebSocket이 끊기면 `leave`와 같게 처리한다. 방에 없는 연결의 `leave`는 무시한다.
+- 누군가 방에서 나가면 남은 상대에게 `peer-left`를 보낸다.
+- 서버는 30초마다 WebSocket ping을 보낸다. 다음 주기까지 pong이 없는 연결은 끊고 `leave`와 같게 처리한다. 절전이나 네트워크 끊김으로 사라진 연결이 role을 계속 차지하지 않게 하고, 유휴 연결을 닫는 프록시 뒤에서 연결을 유지하기 위해서다. 브라우저는 pong을 자동으로 보낸다.
 
 ### 방 상태
 
@@ -51,8 +76,10 @@ Claude 앱의 Chat → Code 로컬 → Code 클라우드 → Code 로컬 → Cha
 
 | 서비스 | 포트 |
 | --- | --- |
-| signaling (HTTP, WebSocket, 웹 정적 파일) | 8080/tcp |
+| signaling (HTTP, WebSocket `/ws`, 웹 정적 파일) | 8080/tcp |
 | coturn | 3478/udp, 3478/tcp |
+
+compose는 이 포트들을 호스트의 `BIND_ADDRESS`(기본 `127.0.0.1`)에만 연다. 인증이 없고 개발용 TURN 계정이 저장소에 공개되어 있기 때문이다.
 
 ## 4. 저장소 구조
 
@@ -98,20 +125,140 @@ consult-rtc-sample/
 
 ### 3단계: Code 클라우드 (서로 독립, 3건 병렬)
 
+2단계와 그 코드 리뷰에서 이미 구현한 것은 뺐다. 아래 표와 절이 남은 일의 전부다.
+
 | ID | 작업 | 완료 기준 | 주 경로 |
 | --- | --- | --- | --- |
-| C1 | 시그널링 견고화: 같은 role 재입장 시 기존 연결 교체(재접속), 만석·잘못된 메시지 에러 코드, 유휴 방 정리 | 추가한 단위 테스트 통과 | `signaling/`의 방·메시지 모듈 |
-| C2 | 품질 지표 수집: getStats를 주기 수집해 손실률, 지터, RTT, 프레임, 비트레이트를 계산하고 JSON으로 내려받기 | 계산 모듈 단위 테스트 통과, E2E에서 JSON 형식 확인 | `web/` |
-| C3 | TURN 임시 자격증명: coturn `use-auth-secret`, `/config`가 HMAC 기반 단기 자격증명 발급 | 서명·만료 단위 테스트 통과 | `signaling/`의 TURN 자격증명 모듈과 `/config`, `coturn/` |
+| C1 | 같은 role 재입장 시 기존 연결 교체 | 교체 규칙의 단위·통합 테스트 통과, 바꿔 쓴 E2E 통과 | `signaling/src/room.ts`, `server.ts`, `protocol.ts` |
+| C2 | 품질 지표 수집: getStats를 주기 수집해 손실률, 지터, RTT, 프레임, 비트레이트를 계산하고 JSON으로 내려받기 | 계산 모듈 단위 테스트 통과, E2E에서 JSON 형식 확인 | `web/`의 새 파일, `e2e/tests/`의 새 파일 |
+| C3 | TURN 임시 자격증명: coturn `use-auth-secret`, `/config`가 HMAC 기반 단기 자격증명 발급 | 서명·만료 단위 테스트 통과 | `signaling/src/turn.ts`, `env.ts`, `coturn/`, `docker-compose.yml`의 coturn |
 
-C1과 C3는 둘 다 `signaling/`을 건드리므로 파일을 나눈다. C3는 TURN 자격증명 모듈과 `/config` 처리부만 수정한다.
+#### 세 작업에 공통인 것
+
+- 끝내기 전에 `npm run typecheck`와 `npm test`를 통과시킨다. PR을 열면 CI(`.github/workflows/ci.yml`)가 타입 검사, 단위 테스트, E2E를 돌린다. CI가 통과해야 완료다.
+- 클라우드 세션에서 E2E를 돌릴 수 없으면 그 사실과 이유를 PR 설명에 적고, E2E 판정은 CI 결과로 한다.
+- 아래 "수정하는 파일"에 없는 파일은 고치지 않는다. 세 PR이 서로 충돌하지 않게 하기 위해서다. `e2e/tests/helpers.ts`는 함수나 필드를 더하기만 하고, 있는 것은 바꾸지 않는다.
+- `docs/PLAN.md`와 `README.md`는 자기 작업과 관련된 문장만 고친다.
+- 이미 있는 동작과 그 테스트는 유지한다. 특히 다음은 다시 만들거나 바꾸지 않는다.
+
+| 이미 있는 것 | 위치 |
+| --- | --- |
+| 메시지 검증과 에러 코드(`ROOM_FULL`, `ROLE_TAKEN`, `BAD_MESSAGE`), 판정 규칙(3장) | `signaling/src/messages.ts`, `room.ts` |
+| 빈 방 삭제 | `RoomManager.leave` |
+| 30초 주기 ping, pong 없는 연결 끊기(`leave`와 같게 처리) | `signaling/src/server.ts`의 heartbeat |
+| `/ws`가 아닌 업그레이드를 404로 거절 | `signaling/src/server.ts` |
+| 마이크나 카메라가 하나만 있을 때 있는 것만으로 입장, 없는 종류는 수신 전용 | `web/src/call.ts`의 `acquireLocalMedia`, `peer-joined` 처리 |
+| `connectionState`가 `failed`이거나 30초 안에 연결되지 않으면 오류를 보이고 퇴장 | `web/src/call.ts`의 `startConnectTimer` |
+| 호스트 포트를 `BIND_ADDRESS`(기본 `127.0.0.1`)에만 열기 | `docker-compose.yml` |
+| coturn을 `sh -c`로 직접 실행해 환경변수 값을 인자 하나로 그대로 넘기기 | `docker-compose.yml`의 coturn `entrypoint` |
+| E2E 도우미(`openParticipant`, `join`, `withoutDevice`, `peerSnapshot`)와 통화 테스트 4개 | `e2e/tests/` |
+
+#### C1. 같은 role 재입장 시 기존 연결 교체
+
+원래 범위 중 "만석·잘못된 메시지 에러 코드"는 L2에서, "유휴 방 정리"는 빈 방 삭제와 heartbeat로 이미 끝났다. 남은 것은 교체뿐이다.
+
+남은 문제: 네트워크가 끊겨 사라진 연결을 서버는 최대 60초 뒤에야 정리한다. 그 사이에 같은 사람이 다시 입장하면 예전 연결이 role을 차지하고 있어 `ROLE_TAKEN`(상대가 있으면 `ROOM_FULL`)으로 거절된다.
+
+바꿀 규칙:
+
+- `join`한 방에 같은 role의 다른 연결이 있으면 거절하지 않고 그 연결을 방에서 빼고 새 연결을 넣는다.
+- 밀려난 연결에는 `error`(`code`: `REPLACED`)를 보낸다. 다른 에러와 같이 연결은 끊지 않는다.
+- 방에 상대가 있으면 상대에게 `peer-left`를 보낸 다음 `peer-joined`를 보낸다. 순서가 중요하다. 클라이언트는 이 순서로 받으면 지금 코드 그대로 새 `RTCPeerConnection`으로 다시 협상한다.
+- 새 연결에는 평소처럼 `joined`(`peerPresent`)를 보낸다.
+- 밀려난 연결이 그 뒤에 `leave`를 보내거나 끊겨도 새 연결은 방에 남는다. 밀려난 연결이 보내는 `offer`, `answer`, `candidate`는 방에 없는 연결의 것이므로 `BAD_MESSAGE`다.
+- 이미 방에 있는 연결이 다시 `join`하면 지금처럼 `BAD_MESSAGE`다.
+- role이 둘뿐이라 이 규칙에서는 `ROLE_TAKEN`과 `ROOM_FULL`이 더는 생기지 않는다. 두 코드를 `ERROR_CODES`와 클라이언트의 `ERROR_TEXT`에서 지우고 `REPLACED`를 넣는다.
+- 인증이 없으므로 방 이름을 아는 사람은 같은 role로 들어와 상대를 밀어낼 수 있다. 이 샘플에서는 받아들인다. README의 알려진 제한에 적는다.
+
+수정하는 파일:
+
+| 파일 | 내용 |
+| --- | --- |
+| `signaling/src/room.ts`, `room.test.ts` | `join`이 교체 결과(밀려난 멤버)를 돌려준다. `ROLE_TAKEN`, `ROOM_FULL` 테스트는 교체 규칙 테스트로 바꿔 쓴다 |
+| `signaling/src/server.ts`, `server.test.ts` | `join` 처리에서 위 메시지를 위 순서로 보낸다. heartbeat와 업그레이드 처리는 건드리지 않는다 |
+| `signaling/src/protocol.ts` | `ERROR_CODES` |
+| `web/src/call.ts` | `ERROR_TEXT`의 코드 목록만. 다른 곳은 고치지 않는다 |
+| `e2e/tests/call.spec.ts` | "같은 역할로 들어오면 ROLE_TAKEN으로 거절된다" 테스트 하나를 아래 기준으로 바꿔 쓴다. 다른 테스트는 그대로 둔다 |
+| `docs/PLAN.md` 3장, `README.md` | 메시지 표, `code` 표, 규칙, 방 상태 절, 알려진 제한 |
+
+완료 기준:
+
+- 단위 테스트(`room.test.ts`): 1명인 방과 2명인 방 각각에서 같은 role로 들어오면 교체되고 밀려난 멤버를 돌려준다. 밀려난 연결의 `leave`는 아무것도 바꾸지 않는다. 밀려난 연결은 다시 `join`할 수 있다.
+- 통합 테스트(`server.test.ts`): 밀려난 연결이 `REPLACED`를 받고 연결은 열려 있다. 상대가 `peer-left`, `peer-joined`를 이 순서로 받는다. 밀려난 연결의 소켓이 닫혀도 상대가 `peer-left`를 또 받지 않는다. 교체 뒤 새 연결과 상대 사이에 `offer`, `answer`, `candidate`가 중계된다.
+- E2E: 상담원이 기다리는 방에 다른 탭이 상담원으로 들어오면, 먼저 있던 탭은 `error-message`에 `REPLACED`가 보이고 `signaling-state`가 `idle`이 된다. 나중에 들어온 탭은 `waiting`이고 오류가 없다.
+- 규격을 바꾸는 작업이라 `ROLE_TAKEN`, `ROOM_FULL` 테스트를 새 규칙으로 바꿔 쓰는 것은 허용한다. 그 밖의 테스트는 지우거나 약화하지 않는다.
+
+범위 밖: 시그널링 WebSocket이 끊겼을 때 클라이언트가 스스로 다시 접속하는 것. 3단계에 넣지 않기로 했다(2026-12-04). C1을 서버만 고치는 작업으로 두기 위해서다. 지금처럼 클라이언트는 통화를 끝내고 오류를 보이며, 사용자가 다시 입장한다. `web/src/signaling.ts`와 `web/src/call.ts`의 연결 처리는 고치지 않는다.
+
+#### C2. 품질 지표 수집
+
+구현된 것이 없다. 원래 범위 그대로이고, 2단계에서 생긴 다음 조건을 지킨다.
+
+- 통화 중에 `RTCPeerConnection`이 바뀐다. 상대가 나가면 새로 만들고, 실패나 시간 초과, 퇴장 때는 닫는다. 현재 연결은 `web/src/main.ts`의 `onPeerConnection` 콜백(`pc` 또는 `null`)으로 받는다. 수집은 연결이 바뀌면 새 연결을 따라가고, `null`이면 멈춘다. 이미 모은 값은 퇴장할 때까지 지우지 않는다.
+- 한쪽에 마이크나 카메라가 없을 수 있다. 그 종류는 보내는 스트림이 없으므로 해당 지표는 `null`로 둔다. 0으로 채우거나 오류로 처리하지 않는다.
+- 첫 측정에서는 이전 값이 없어 비트레이트와 손실률을 계산할 수 없다. 이 경우도 `null`이다.
+
+할 일:
+
+- 순수 계산 모듈: 연속한 두 시점의 getStats 값에서 방향(수신, 송신)과 종류(오디오, 비디오)별로 손실률, 지터, 비트레이트, 프레임(`framesDecoded`, 초당 프레임, 버린 프레임)을, 연결 전체에서 RTT와 선택된 candidate pair 종류를 계산한다. 카운터가 줄어든 경우(연결 교체)는 `null`이다.
+- 수집기: 1초 주기로 getStats를 읽어 계산 결과를 시각과 함께 쌓는다.
+- 화면: 내려받기 버튼(`data-testid="stats-download"`)을 더한다. 측정값이 하나라도 있으면 누를 수 있다. 누르면 방 이름, role, relay 여부, 시작 시각, 측정 주기, 측정값 배열이 든 JSON 파일을 내려받는다.
+- JSON의 필드 이름과 단위를 README에 표로 적는다. 5단계(R1)에서 이 파일을 읽는다.
+
+수정하는 파일:
+
+| 파일 | 내용 |
+| --- | --- |
+| `web/src/stats.ts`, `stats.test.ts` (새 파일) | 순수 계산과 단위 테스트 |
+| `web/src/statsCollector.ts` (새 파일) | 주기 수집 |
+| `web/src/main.ts`, `ui.ts`, `web/index.html`, `style.css` | 수집기 연결, 버튼 |
+| `e2e/tests/stats.spec.ts` (새 파일) | 아래 E2E. `call.spec.ts`는 고치지 않는다 |
+| `README.md` | JSON 형식 |
+
+`web/src/call.ts`, `signaling.ts`, `protocol.ts`와 `signaling/`은 고치지 않는다.
+
+완료 기준:
+
+- 단위 테스트: 손실률, 비트레이트, 초당 프레임의 계산 값. 이전 값이 없을 때, 스트림이 없을 때, 카운터가 줄었을 때 `null`.
+- E2E: 통화가 연결되고 몇 초 뒤 버튼을 눌러 받은 파일이 JSON으로 읽히고, 측정값이 2개 이상이며, 마지막 측정값의 수신 비디오 `framesDecoded`가 0보다 크고 비트레이트가 숫자다.
+
+#### C3. TURN 임시 자격증명
+
+지금은 `.env.example`의 고정 계정(`TURN_USERNAME`, `TURN_PASSWORD`)을 coturn에는 `--user` 인자로, 브라우저에는 `/config`로 그대로 준다. 이것을 공유 비밀키 하나와 만료 시각이 든 단기 자격증명으로 바꾼다.
+
+이미 있어서 유지하는 것: `/config`의 TURN 호스트 결정(`TURN_HOST`, 없으면 요청의 Host 헤더)과 `stun:`, `turn:`(udp, tcp) 주소 구성, coturn을 `sh -c`로 직접 실행하는 방식, `BIND_ADDRESS`. 클라이언트는 입장할 때마다 `/config`를 새로 받으므로 고칠 것이 없다.
+
+할 일:
+
+- 환경변수: `TURN_USERNAME`, `TURN_PASSWORD`를 없애고 `TURN_SECRET`(공유 비밀키)과 `TURN_CREDENTIAL_TTL`(초, 기본 3600)을 둔다. 개발용 `TURN_SECRET` 값은 `.env.example`에만 둔다.
+- `/config`: `username`은 `<만료 시각(Unix 초)>:<라벨>`, `credential`은 `username`을 `TURN_SECRET`으로 HMAC-SHA1 서명해 Base64로 적은 값이다(coturn의 TURN REST API 방식). 만료 시각은 요청 시각에 TTL을 더한 값이다. 현재 시각은 인자로 받아 테스트에서 고정한다. `TURN_SECRET`이 없으면 지금처럼 STUN만 준다. 응답의 `Cache-Control: no-store`는 이미 있으니 유지한다.
+- coturn: `coturn/turnserver.conf`의 `lt-cred-mech`를 `use-auth-secret`으로 바꾼다. 비밀키는 설정 파일에 적지 않고 `docker-compose.yml`의 coturn `entrypoint`에서 `--user` 대신 `"--static-auth-secret=$$TURN_SECRET"`으로 넘긴다. 이미지의 기본 진입점이나 `command`로 되돌리지 않는다. 진입점이 인자를 한 번 더 펼쳐서 특수문자가 든 값이 바뀐다.
+- 문서: README의 설정 표와 알려진 제한("TURN 계정이 고정이다", 사용자 이름의 `:` 제한), `.env.example`의 주석, `CLAUDE.md`의 TURN 계정 문장.
+
+수정하는 파일:
+
+| 파일 | 내용 |
+| --- | --- |
+| `signaling/src/turn.ts`, `turn.test.ts` | 자격증명 발급. 호스트 결정 로직과 그 테스트는 유지한다 |
+| `signaling/src/env.ts`, `env.test.ts` | 환경변수 |
+| `signaling/src/http.ts`, `http.test.ts` | `/config` 처리부만 |
+| `signaling/src/index.ts` | 설정을 넘기는 부분이 바뀌면 그만큼만 |
+| `coturn/turnserver.conf`, `docker-compose.yml`의 coturn `entrypoint` | 인증 방식 |
+| `.env.example`, `README.md`, `CLAUDE.md` | 위 문서 항목 |
+
+`signaling/src/room.ts`, `messages.ts`, `server.ts`, `protocol.ts`와 `web/`, `e2e/`는 고치지 않는다.
+
+완료 기준:
+
+- 단위 테스트: 고정한 비밀키, 시각, TTL에서 `username`과 `credential`이 미리 계산해 둔 값과 같다. 만료 시각이 요청 시각 더하기 TTL이다. `TURN_SECRET`이 없으면 STUN만 준다. `TURN_CREDENTIAL_TTL`이 숫자가 아니면 시작할 때 오류다.
+- 기존 E2E 통과. 다만 기본 E2E는 TURN을 거치지 않아 coturn 쪽 설정이 맞는지는 판정하지 못한다. 클라우드에서는 coturn 인증을 검증하지 않는다. PR 설명에 "relay 경로 미검증"을 적고, 검증은 4단계 I2에서 한다.
 
 ### 4단계: Code 로컬
 
 | ID | 작업 | 완료 기준 |
 | --- | --- | --- |
 | I1 | PR 3건 병합 후 전체 검증 | `npm test`, `npm run e2e` 통과 |
-| I2 | relay 강제 E2E | `?relay=1`로 연결되고, 선택된 candidate pair가 relay 타입 |
+| I2 | relay 강제 E2E. C3의 coturn 인증도 여기서 처음 검증한다. LAN 주소로 시험할 때는 `.env`에 `BIND_ADDRESS=0.0.0.0`과 `TURN_HOST=<이 PC의 LAN 주소>`를 적고, 끝나면 되돌린다 | `?relay=1`로 연결되고, 선택된 candidate pair가 relay 타입 |
 | I3 | 실물 확인 | Windows Chrome 탭 2개에서 실제 카메라로 통화 |
 | I4 | 손실 주입 (선택) | 손실·지연을 준 상태의 지표 JSON 확보 |
 
@@ -133,4 +280,5 @@ C1과 C3는 둘 다 `signaling/`을 건드리므로 파일을 나눈다. C3는 T
 | --- | --- |
 | 클라우드 세션의 의존성 설치 방식 (SessionStart 훅 또는 환경 setup script) | 3단계 |
 | 클라우드 VM 안에서 E2E의 미디어 연결이 실제로 통과하는지 | 3단계 |
-| WSL2와 Docker Desktop 환경에서 Windows Chrome이 coturn에 닿는 경로 | 4단계 |
+| WSL2와 Docker Desktop 환경에서 Windows Chrome이 coturn에 닿는 경로. 2단계에서 WSL 안의 헤드리스 Chromium은 `localhost:3478`로 relay 연결이 됐고, Windows Chrome은 확인하지 않았다 | 4단계 (I2, I3) |
+| 한쪽만 relay인 경로를 지원할지. 지금은 coturn에 `external-ip`가 없어 relay 주소가 컨테이너 내부 주소라서 양쪽 모두 relay인 경로(`?relay=1`)만 동작한다. I2는 이 경로로 검증할 수 있다. 지원하려면 `external-ip` 설정과 relay 포트(49160~49200/udp) 공개가 필요하다 | 4단계 (I2) |

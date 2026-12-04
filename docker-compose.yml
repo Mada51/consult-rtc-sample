@@ -1,0 +1,49 @@
+# 시그널링 서버(웹 정적 파일 포함)와 TURN 서버를 띄운다.
+#   docker compose up -d --build
+#   docker compose down
+#
+# TURN 계정은 .env.example에서 읽고, .env가 있으면 그 값으로 덮어쓴다.
+# 이 파일 안의 ${...}(BIND_ADDRESS, SIGNALING_PORT)는 .env와 셸 환경변수에서만 읽는다.
+
+x-turn-env: &turn-env
+  - path: .env.example
+    required: true
+  - path: .env
+    required: false
+
+services:
+  signaling:
+    build:
+      context: .
+      dockerfile: signaling/Dockerfile
+    init: true
+    env_file: *turn-env
+    ports:
+      # 인증이 없는 개발용 서버라 기본은 이 PC 안(127.0.0.1)에서만 닿게 한다.
+      # 다른 기기에서 시험할 때만 .env나 셸의 BIND_ADDRESS로 바꾼다(예: 0.0.0.0).
+      # 호스트 8080이 이미 쓰이면 SIGNALING_PORT로 바꾼다.
+      - "${BIND_ADDRESS:-127.0.0.1}:${SIGNALING_PORT:-8080}:8080"
+    restart: unless-stopped
+
+  coturn:
+    image: coturn/coturn:4.19.2
+    env_file: *turn-env
+    # 이미지의 진입점은 인자를 eval로 한 번 더 펼쳐서, 공백이나 *가 든 비밀번호가
+    # 다른 값으로 바뀐다. 진입점을 거치지 않고, 셸이 큰따옴표 안에서 한 번만 펼친
+    # 값을 그대로 넘긴다. $$는 compose가 아니라 컨테이너의 환경변수를 쓴다는 뜻이다.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - exec turnserver --log-file=stdout "--user=$$TURN_USERNAME:$$TURN_PASSWORD"
+    volumes:
+      - ./coturn/turnserver.conf:/etc/coturn/turnserver.conf:ro
+    # 계정을 인자로 주므로 사용자 DB를 남길 필요가 없다.
+    tmpfs:
+      - /var/lib/coturn
+    ports:
+      # 개발용 계정이 저장소에 공개되어 있고 사설 대역으로의 중계를 막지 않으므로,
+      # 기본은 이 PC 안(127.0.0.1)에서만 닿게 한다. BIND_ADDRESS를 바꾸면 그 주소로
+      # 닿는 누구나 이 계정으로 중계를 쓸 수 있으니, 믿을 수 있는 망에서 시험할 때만 바꾼다.
+      - "${BIND_ADDRESS:-127.0.0.1}:3478:3478/udp"
+      - "${BIND_ADDRESS:-127.0.0.1}:3478:3478/tcp"
+    restart: unless-stopped
