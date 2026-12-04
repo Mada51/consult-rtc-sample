@@ -87,7 +87,7 @@ cp .env.example .env
 
 | 변수 | 기본값 | 뜻 |
 | --- | --- | --- |
-| `TURN_SECRET` | `.env.example` 참고 | TURN 공유 비밀키. signaling과 coturn이 같은 값을 쓴다. 브라우저에는 내려가지 않는다. 비우면 `/config`가 STUN만 준다 |
+| `TURN_SECRET` | `.env.example` 참고 | TURN 공유 비밀키. signaling과 coturn이 같은 값을 쓴다. 브라우저에는 내려가지 않는다. 비우면 `/config`가 STUN만 주고 coturn은 뜨지 않는다 |
 | `TURN_CREDENTIAL_TTL` | `3600` | TURN 자격증명이 발급 시각부터 유효한 시간(초). 1~86400. 숫자가 아니거나 범위를 벗어나면 signaling이 시작할 때 오류로 끝난다 |
 | `TURN_HOST` | 비어 있음 | 브라우저가 TURN에 접속할 호스트. 비우면 페이지를 연 주소의 호스트를 쓴다 |
 | `SIGNALING_PORT` | `8080` | 호스트 쪽 signaling 포트. `.env`나 셸 환경변수로 준다. 바꾸면 E2E에 `E2E_BASE_URL`도 맞춰 준다 |
@@ -112,6 +112,8 @@ TURN_HOST=192.168.0.10
 | `credential` | `username`을 `TURN_SECRET`으로 HMAC-SHA1 서명해 Base64로 적은 값 |
 
 coturn은 같은 `TURN_SECRET`으로 서명을 다시 계산해 확인하고, 만료 시각이 지난 `username`은 거절한다. `TURN_SECRET`은 앞뒤 공백까지 그대로 서명에 쓰이므로 signaling과 coturn에 같은 값을 준다. 값을 바꾸면 두 컨테이너를 함께 다시 띄운다.
+
+`TURN_SECRET`이 비어 있으면 compose의 coturn은 뜨지 않는다. coturn 자체는 빈 비밀키로도 뜨는데, 빈 키로 서명한 자격증명은 누구나 만들 수 있어서 그 상태로는 띄우지 않는다(coturn이 그런 자격증명을 실제로 받아들이는지는 확인하지 않았다). 이때 `docker compose up -d`는 오류 없이 끝나고, coturn 컨테이너만 이유를 한 줄 남기고 코드 1로 끝난 뒤 재시작을 반복한다. `docker compose ps`에 `Restarting (1)`로 보이고, 이유는 `docker compose logs coturn`에 있다. signaling은 그대로 떠서 `/config`로 STUN 주소만 내려 준다.
 
 ### Docker 없이 실행
 
@@ -182,7 +184,7 @@ GitHub Actions(`.github/workflows/ci.yml`)가 main 대상 PR과 main push마다 
 - **relay 주소가 컨테이너 내부 주소라 양쪽 모두 relay인 경로만 동작한다.** coturn에 `external-ip`를 두지 않았고 relay 포트(49160~49200/udp)도 호스트에 열지 않았다. `?relay=1`을 양쪽에 붙이면 같은 coturn 안에서 이어지지만, 한쪽만 relay를 쓰는 경로는 연결되지 않는다.
 - **Windows Chrome에서 TURN 경로는 확인하지 않았다.** WSL 안의 헤드리스 Chromium에서는 `localhost:3478`로 relay 연결이 됐다. 4단계에서 확인한다.
 - **TURN 자격증명은 `/config`에 닿는 누구나 받는다.** 인증이 없어서다. 자격증명이 `TURN_CREDENTIAL_TTL` 뒤에 만료되어 새어 나간 값을 오래 쓰지는 못하지만, 접속을 막는 수단은 아니다. `username`의 라벨이 고정이라 사용자별로 구분하거나 끊을 수도 없다.
-- **coturn의 `use-auth-secret` 인증은 아직 검증하지 않았다.** 기본 E2E는 TURN을 거치지 않는다. 4단계 I2의 relay 강제 E2E에서 처음 검증한다.
+- **coturn의 `use-auth-secret` 인증을 자동으로 검증하는 테스트가 없다.** 기본 E2E는 TURN을 거치지 않는다. C3 작업 중에 `?relay=1`로 두 탭을 손으로 한 번 연결해 양쪽 모두 relay 경로(`relay->relay`)로 통화되는 것만 확인했다. 정식 검증은 4단계 I2의 relay 강제 E2E에서 한다.
 - **재접속이 없다.** 시그널링 연결이 끊기거나, 상대와의 연결이 실패하거나, 30초 안에 연결되지 않으면 오류를 보여 주고 방에서 나간다. 다시 입장해야 한다. 같은 역할의 중복 입장은 `ROLE_TAKEN`으로 거절한다. 서버는 30초마다 ping을 보내 응답 없는 연결을 정리한다(최대 60초). 그 전에 같은 역할로 다시 입장하면 거절되는데, C1에서 예전 연결을 교체하도록 바꾼다. 자동 재접속은 넣지 않는다.
 - **같은 PC에서만 접속된다.** 인증과 TLS가 없고 개발용 `TURN_SECRET`이 저장소에 공개되어 있어, compose가 기본으로 포트를 `127.0.0.1`에만 연다. `BIND_ADDRESS`로 열 수는 있지만 시험용이다. 다른 기기에서 실제로 쓰려면 인증, https, coturn의 `denied-peer-ip` 설정이 필요하다.
 - **1:1 통화만 된다.** SFU, 녹화, 모바일, 다자 통화, 운영 배포는 범위 밖이다.
