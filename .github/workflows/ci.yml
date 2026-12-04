@@ -43,6 +43,14 @@ jobs:
       - name: Playwright Chromium 설치
         run: npx playwright install chromium
 
+      # E2E 첫 페이지 이동이 net::ERR_NETWORK_CHANGED로 한 번 실패했다(PLAN의 H1-B).
+      # Chrome은 호스트의 주소가 바뀌면 맺는 중인 연결을 이 오류로 끊는다. 러너에서는 스택을 띄운 지
+      # 1~2초 사이에 veth와 브리지에 IPv6 link-local 주소가 붙는데, 그것이 원인인지는 재현하지 못했다.
+      # 다시 생기면 trace의 page.goto 시각과 맞춰 볼 수 있게, 스택 기동부터 E2E가 끝날 때까지
+      # 호스트의 주소와 링크 변화를 시각과 함께 기록한다.
+      - name: 네트워크 변화 기록 시작
+        run: nohup ip -ts monitor label link address > "$RUNNER_TEMP/network-changes.log" 2>&1 &
+
       - name: 스택 기동
         run: docker compose up -d --build
 
@@ -53,6 +61,12 @@ jobs:
       - name: E2E
         timeout-minutes: 10
         run: npm run e2e
+
+      # 통과한 실행과 실패한 실행을 견줄 수 있게 항상 출력한다. 시각은 러너의 현지 시각(UTC)이라
+      # 단계 로그의 시각과 바로 맞춰 볼 수 있다.
+      - name: 네트워크 변화 기록 출력
+        if: always()
+        run: cat "$RUNNER_TEMP/network-changes.log" || true
 
       # 시간 초과로 취소된 경우에도 진단 자료를 남긴다.
       - name: 실패 시 컨테이너 로그 출력

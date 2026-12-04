@@ -8,7 +8,12 @@ COPY package.json package-lock.json ./
 COPY signaling/package.json signaling/
 COPY web/package.json web/
 COPY e2e/package.json e2e/
-RUN npm ci --workspace signaling --workspace web --include-workspace-root
+# proxy_ca는 TLS를 다시 종단하는 프록시 뒤(클라우드 세션)에서만 넘기는 CA 묶음이다.
+# secret이라 이 RUN이 도는 동안에만 보이고 이미지 레이어와 환경변수에 남지 않는다.
+# 넘기지 않으면(로컬, CI) 파일이 없어 npm ci만 실행한다.
+RUN --mount=type=secret,id=proxy_ca \
+    if [ -s /run/secrets/proxy_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/proxy_ca; fi && \
+    npm ci --workspace signaling --workspace web --include-workspace-root
 COPY tsconfig.base.json ./
 COPY signaling signaling
 COPY web web
@@ -21,7 +26,9 @@ COPY package.json package-lock.json ./
 COPY signaling/package.json signaling/
 COPY web/package.json web/
 COPY e2e/package.json e2e/
-RUN npm ci --omit=dev --workspace signaling && npm cache clean --force
+RUN --mount=type=secret,id=proxy_ca \
+    if [ -s /run/secrets/proxy_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/proxy_ca; fi && \
+    npm ci --omit=dev --workspace signaling && npm cache clean --force
 COPY --from=build /app/signaling/dist signaling/dist
 COPY --from=build /app/web/dist web/dist
 ENV PORT=8080 \
