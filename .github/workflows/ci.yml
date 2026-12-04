@@ -36,8 +36,11 @@ jobs:
       - name: 단위 테스트
         run: npm test
 
-      - name: Playwright Chromium과 시스템 라이브러리 설치
-        run: npx playwright install --with-deps chromium
+      # --with-deps는 쓰지 않는다. 러너 이미지에 Chromium 실행 라이브러리가 이미 있고,
+      # --with-deps가 추가로 받는 글꼴과 패키지 업그레이드(35MB)가 apt 미러가 느릴 때
+      # 20분을 넘겨 작업이 취소된 적이 있다.
+      - name: Playwright Chromium 설치
+        run: npx playwright install chromium
 
       - name: 스택 기동
         run: docker compose up -d --build
