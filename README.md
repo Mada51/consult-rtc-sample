@@ -18,6 +18,7 @@
 | Chromium | Playwright가 내려받는 것 | E2E |
 
 - **Windows**: WSL2 Ubuntu 안에서 작업하고, Docker Desktop의 WSL 통합을 켠다. `docker compose version`이 WSL에서 동작해야 한다.
+- **macOS**: Docker Desktop for Mac을 쓴다. Apple Silicon에서 확인했다.
 - **포트**: 8080/tcp(signaling), 3478/udp와 3478/tcp(coturn)가 비어 있어야 한다. 기본은 둘 다 `127.0.0.1`에만 열려서 같은 PC에서만 접속된다. 여는 주소는 `BIND_ADDRESS`로 바꾼다.
 
 ### E2E용 브라우저
@@ -179,7 +180,7 @@ npm run dev --workspace web
 | 필드 | 단위 | 뜻 |
 | --- | --- | --- |
 | `bitrateBps` | bit/s | 앞 측정부터 지금까지의 평균 수신 비트레이트 |
-| `lossRate` | 0~1 | 앞 측정부터 지금까지의 손실률. 잃은 패킷 ÷ (잃은 패킷 + 받은 패킷) |
+| `lossRate` | 0~1 | 앞 측정부터 지금까지의 손실률. 잃은 패킷 ÷ (잃은 패킷 + 받은 패킷). 영상은 손실이 있는 구간에서 실제보다 낮게 나올 수 있다(R1에서 주입 10%에 8.9%). PLAN의 F3에서 고친다 |
 | `jitterMs` | ms | 수신 지터 |
 | `packetsReceived` | 개 | 받은 패킷 누적 |
 | `packetsLost` | 개 | 잃은 패킷 누적. 늦게 온 패킷이 있으면 줄어들 수 있다 |
@@ -192,7 +193,7 @@ npm run dev --workspace web
 | 필드 | 단위 | 뜻 |
 | --- | --- | --- |
 | `bitrateBps` | bit/s | 앞 측정부터 지금까지의 평균 송신 비트레이트 |
-| `lossRate` | 0~1 | 상대가 마지막 RTCP 수신 보고에서 알린 손실률. 보고 주기가 측정 주기와 달라 같은 값이 이어질 수 있다 |
+| `lossRate` | 0~1 | 상대가 마지막 RTCP 수신 보고에서 알린 손실률. 보고 주기가 측정 주기와 달라 같은 값이 이어질 수 있다. 손실이 있는 구간에서 실제보다 높게 나올 수 있다(R1에서 주입 10%에 평균 17.1%). PLAN의 F2에서 고친다 |
 | `jitterMs` | ms | 상대가 RTCP 수신 보고에서 알린 지터 |
 | `packetsSent` | 개 | 보낸 패킷 누적 |
 | `framesEncoded` | 개 | 비디오만. 인코딩한 프레임 누적 |
@@ -329,6 +330,48 @@ scripts/e2e-cold-start-loop.sh 20
 
 횟수 뒤에 Playwright 인자를 주면 그 테스트만 돌린다. 기본은 `tests/call.spec.ts`다. 클라우드 세션에서는 `STACK_UP_CMD=scripts/cloud-stack-up.sh`를 앞에 붙인다.
 
+### 손실·지연 주입
+
+손실과 지연이 있는 상태의 품질 지표를 받을 때 쓴다. coturn 컨테이너에서 나가는 패킷에 `tc netem`으로 손실과 지연을 건다. 기본은 손실 10%, 지연 100 ms이고 `NETEM_LOSS`, `NETEM_DELAY`로 바꾼다.
+
+1. 스택을 띄운다.
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+2. 탭 두 개에서 양쪽 모두 `?relay=1`을 붙여 입장해 통화한다. 예: `http://localhost:8080/?room=loss&role=agent&relay=1`, `http://localhost:8080/?room=loss&role=customer&relay=1`
+3. 손실과 지연을 건다.
+
+   ```bash
+   scripts/netem.sh apply
+   ```
+
+4. 실제로 들어갔는지 확인한다. coturn에 STUN 요청 200개를 보내 응답률과 왕복 시간을 잰다. 기본값이면 응답률이 약 90%이고 왕복 시간이 약 100 ms 늘어난다.
+
+   ```bash
+   node scripts/stun-probe.mjs
+   ```
+
+5. 측정할 만큼 통화를 이어 간 뒤 **품질 지표 내려받기**로 파일을 받는다.
+6. 건 것을 지운다.
+
+   ```bash
+   scripts/netem.sh clear
+   ```
+
+7. 지워졌는지 다시 확인한다. 응답률이 100%이고 왕복 시간이 걸기 전으로 돌아와야 한다.
+
+   ```bash
+   node scripts/stun-probe.mjs
+   ```
+
+- **양쪽이 모두 relay여야 한다.** netem은 coturn의 송신에만 걸리므로 미디어가 coturn을 지나야 한다. 직접 연결된 통화에는 걸리지 않는다. 양쪽이 relay면 미디어가 방향마다 한 번씩 이 구간을 지나, 지연 100 ms에 RTT가 약 200 ms 늘어난다.
+- **통화를 시작한 뒤에 걸면 파일의 앞부분은 걸기 전 구간이다.** 손실과 RTT가 바뀌는 측정값부터가 주입 구간이다. 처음부터 걸린 상태를 재려면 3, 4번을 2번보다 먼저 한다.
+- **지우지 않으면 그 뒤의 relay 통화와 E2E(`e2e/tests/relay.spec.ts`)에도 걸린다.** `docker compose down`으로 스택을 내려도 함께 사라진다.
+- **Chrome 필드 트라이얼 방식은 적용되지 않았다.** `--force-fieldtrials="WebRTC-FakeNetworkSendConfig/loss_percent:10,queue_delay_ms:100/"`를 준 Chrome으로 받은 지표에는 손실이 0이었다. 원인은 확인하지 않았다.
+- 확인한 환경은 macOS(Apple Silicon)의 Docker Desktop뿐이다. `scripts/netem.sh`는 실행할 때마다 임시 컨테이너에 `tc`를 설치하므로 인터넷 연결이 필요하다.
+
 ### CI
 
 GitHub Actions(`.github/workflows/ci.yml`)가 main 대상 PR과 main push마다 `npm ci`, `npm run typecheck`, `npm test`, `docker compose up -d --build`, `npm run e2e`를 실행한다. 실패하면 Playwright 보고서와 trace가 `playwright-report` 아티팩트로 올라간다.
@@ -338,9 +381,9 @@ GitHub Actions(`.github/workflows/ci.yml`)가 main 대상 PR과 main push마다 
 ## 알려진 제한
 
 - **relay 주소가 컨테이너 내부 주소라 양쪽 모두 relay인 경로만 동작한다.** coturn에 `external-ip`를 두지 않았고 relay 포트(49160~49200/udp)도 호스트에 열지 않았다. `?relay=1`을 양쪽에 붙이면 같은 coturn 안에서 이어지지만, 한쪽만 relay를 쓰는 경로는 연결되지 않는다.
-- **Windows Chrome에서 TURN 경로는 확인하지 않았다.** WSL 안의 헤드리스 Chromium에서는 `localhost:3478`로 relay 연결이 됐다. 4단계에서 확인한다.
+- **Windows Chrome에서 TURN 경로는 확인하지 않았다.** WSL 안의 헤드리스 Chromium에서는 `localhost:3478`로 relay 연결이 됐다. 4단계를 macOS에서 해서 Windows Chrome은 여전히 확인하지 못했다. macOS의 실제 Chrome에서는 Docker Desktop for Mac을 거쳐 `localhost:3478`로 relay 통화가 됐다.
 - **TURN 자격증명은 `/config`에 닿는 누구나 받는다.** 인증이 없어서다. 자격증명이 `TURN_CREDENTIAL_TTL` 뒤에 만료되어 새어 나간 값을 오래 쓰지는 못하지만, 접속을 막는 수단은 아니다. `username`의 라벨이 고정이라 사용자별로 구분하거나 끊을 수도 없다.
-- **relay 경로는 한 호스트 안에서만 검증한다.** E2E(`e2e/tests/relay.spec.ts`)가 coturn의 `use-auth-secret` 인증과 relay 통화를 확인하지만, 브라우저와 coturn이 같은 호스트에 있는 경로뿐이다. LAN 주소(`BIND_ADDRESS`, `TURN_HOST`)를 거치는 경로와, 만료된 자격증명을 coturn이 거절하는지는 확인하지 않았다. 4단계 I2에서 한다.
+- **relay 경로는 한 호스트 안에서만 검증한다.** E2E(`e2e/tests/relay.spec.ts`)가 coturn의 `use-auth-secret` 인증과 relay 통화를 확인하지만, 브라우저와 coturn이 같은 호스트에 있는 경로뿐이다. LAN 주소(`BIND_ADDRESS`, `TURN_HOST`)를 거치는 경로와, 만료된 자격증명을 coturn이 거절하는지는 확인하지 않았다. 4단계에서 I2를 하지 않아 PLAN의 "다음 주기 후보"로 넘겼다.
 - **자동 재접속이 없다.** 시그널링 연결이 끊기거나, 상대와의 연결이 실패하거나, 30초 안에 연결되지 않으면 오류를 보여 주고 방에서 나간다. 사용자가 다시 입장해야 한다. 서버는 30초마다 ping을 보내 응답 없는 연결을 정리하는데(최대 60초), 그 전에 같은 역할로 다시 입장해도 된다. 예전 연결은 방에서 밀려나고 상대는 새 연결과 다시 협상한다.
 - **방 이름을 아는 사람은 상대를 밀어낼 수 있다.** 인증이 없어서 같은 방에 같은 역할로 입장하면 누구든 먼저 있던 연결을 대신한다. 밀려난 쪽은 `REPLACED` 오류를 보고 방에서 나간다. 이 샘플에서는 받아들인다.
 - **같은 PC에서만 접속된다.** 인증과 TLS가 없고 개발용 `TURN_SECRET`이 저장소에 공개되어 있어, compose가 기본으로 포트를 `127.0.0.1`에만 연다. `BIND_ADDRESS`로 열 수는 있지만 시험용이다. 다른 기기에서 실제로 쓰려면 인증, https, coturn의 `denied-peer-ip` 설정이 필요하다.
