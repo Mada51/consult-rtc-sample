@@ -402,7 +402,7 @@ consult-rtc-sample/
 
 | 질문 | 확인 시점 | 상태 |
 | --- | --- | --- |
-| 클라우드 세션의 의존성 설치 방식 (SessionStart 훅 또는 환경 setup script) | 3단계 | 답. 세션이 `npm ci`를 직접 실행하고 스택은 `scripts/cloud-stack-up.sh`로 띄운다. SessionStart 훅과 환경 setup script는 쓰지 않았다. `CHROME_PATH`는 환경에 미리 설정된 값을 쓴다(H1) |
+| 클라우드 세션의 의존성 설치 방식 (SessionStart 훅 또는 환경 setup script) | 3단계 | 답. 세션이 `npm ci`를 직접 실행하고 스택은 `scripts/cloud-stack-up.sh`로 띄운다. 이 저장소를 위한 SessionStart 훅이나 환경 setup script는 두지 않았다. 3단계의 세션들은 다른 저장소용으로 만든 클라우드 환경에서 돌았다. `CHROME_PATH`는 환경에 미리 설정된 값을 쓴다(H1) |
 | 클라우드 VM 안에서 E2E의 미디어 연결이 실제로 통과하는지 | 3단계 | 답. 통과한다. relay 경로 E2E도 클라우드 세션과 CI에서 돈다 |
 | WSL2와 Docker Desktop 환경에서 Windows Chrome이 coturn에 닿는 경로. 2단계에서 WSL 안의 헤드리스 Chromium은 `localhost:3478`로 relay 연결이 됐고, Windows Chrome은 확인하지 않았다 | 4단계 (I2, I3) | 남음. 4단계를 macOS에서 해서 확인하지 못했다. macOS에서는 Docker Desktop이 3478/udp를 전달해 실제 Chrome의 relay 통화가 됐다(I3) |
 | CI 러너에서 E2E 첫 이동이 `net::ERR_NETWORK_CHANGED`로 실패한 원인. 스택을 띄운 뒤 1~2초에 붙는 IPv6 link-local 주소와 겹쳤다는 정황은 있으나, 클라우드 세션과 러너에서 재현되지 않았다(H1-B). CI의 "네트워크 변화 기록 출력" 단계의 기록과 실패 trace의 `page.goto` 시각을 맞춰 본다 | 같은 실패가 다시 생길 때 | 남음 |
