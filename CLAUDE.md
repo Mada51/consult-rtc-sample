@@ -51,4 +51,5 @@
   - 저장소 밖에 Dockerfile 사본이나 override를 만들어 우회하지 않는다. 스크립트로 안 되면 스크립트를 고친다.
 - 클라우드 세션의 `CHROME_PATH`는 환경에 미리 설정된 값(`/usr/bin/google-chrome`)을 그대로 쓴다. 바꾸거나 지우지 않고, Playwright Chromium을 내려받지 않는다.
 - 스택을 띄운 직후의 E2E 실패를 재현할 때는 `scripts/e2e-cold-start-loop.sh`를 쓴다. 클라우드 세션에서는 `STACK_UP_CMD=scripts/cloud-stack-up.sh`를 앞에 붙인다.
-- 로컬 개발 환경은 WSL2 Ubuntu와 Docker Desktop(WSL 통합)이다.
+- 손실·지연 주입은 `scripts/netem.sh`(`apply`, `clear`, `status`), 주입 확인은 `node scripts/stun-probe.mjs`로 한다. 주입이 들어간 것을 확인한 뒤에 측정하고, 끝나면 `clear`로 지운다.
+- 로컬 개발 환경은 WSL2 Ubuntu와 Docker Desktop(WSL 통합), 또는 macOS와 Docker Desktop for Mac이다. 4단계는 macOS(Apple Silicon)에서 했다.

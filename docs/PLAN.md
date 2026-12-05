@@ -147,7 +147,7 @@ consult-rtc-sample/
 
 | 이미 있는 것 | 위치 |
 | --- | --- |
-| 메시지 검증과 에러 코드(`ROOM_FULL`, `ROLE_TAKEN`, `BAD_MESSAGE`), 판정 규칙(3장) | `signaling/src/messages.ts`, `room.ts` |
+| 메시지 검증과 에러 코드(`BAD_MESSAGE`, `REPLACED`), 판정 규칙(3장) | `signaling/src/messages.ts`, `room.ts` |
 | 빈 방 삭제 | `RoomManager.leave` |
 | 30초 주기 ping, pong 없는 연결 끊기(`leave`와 같게 처리) | `signaling/src/server.ts`의 heartbeat |
 | `/ws`가 아닌 업그레이드를 404로 거절 | `signaling/src/server.ts` |
@@ -271,12 +271,12 @@ consult-rtc-sample/
 
 ### 4단계: Code 로컬
 
-| ID | 작업 | 완료 기준 |
-| --- | --- | --- |
-| I1 | PR 3건 병합 후 전체 검증 | `npm test`, `npm run e2e` 통과 |
-| I2 | LAN 주소를 거치는 relay 경로 시험. 한 호스트 안의 relay 경로와 coturn 인증은 C3의 E2E(`e2e/tests/relay.spec.ts`)가 이미 확인하므로, 여기에는 LAN 주소 시험이 남는다. `.env`에 `BIND_ADDRESS=0.0.0.0`과 `TURN_HOST=<이 PC의 LAN 주소>`를 적고, 끝나면 되돌린다. 만료된 자격증명을 coturn이 거절하는지도 여기서 본다 | `TURN_HOST`가 LAN 주소인 스택에서 `?relay=1`로 연결되고, 선택된 candidate pair가 relay 타입 |
-| I3 | 실물 확인 | Windows Chrome 탭 2개에서 실제 카메라로 통화 |
-| I4 | 손실 주입 (선택) | 손실·지연을 준 상태의 지표 JSON 확보 |
+| ID | 작업 | 완료 기준 | 결과 |
+| --- | --- | --- | --- |
+| I1 | PR 3건 병합 후 전체 검증 | `npm test`, `npm run e2e` 통과 | 완료(2026-12-05). macOS(Apple Silicon, Docker Desktop for Mac)에서 통과했다. 단위 테스트 signaling 130건과 web 39건, E2E 9건(통화 4, relay 2, 품질 지표 3) |
+| I2 | LAN 주소를 거치는 relay 경로 시험. 한 호스트 안의 relay 경로와 coturn 인증은 C3의 E2E(`e2e/tests/relay.spec.ts`)가 이미 확인하므로, 여기에는 LAN 주소 시험이 남는다. `.env`에 `BIND_ADDRESS=0.0.0.0`과 `TURN_HOST=<이 PC의 LAN 주소>`를 적고, 끝나면 되돌린다. 만료된 자격증명을 coturn이 거절하는지도 여기서 본다 | `TURN_HOST`가 LAN 주소인 스택에서 `?relay=1`로 연결되고, 선택된 candidate pair가 relay 타입 | 하지 않았다. 아래 "다음 주기 후보"로 넘긴다 |
+| I3 | 실물 확인 | 실제 Chrome 탭 2개에서 실제 카메라로 통화 | 완료(2026-12-05). macOS Chrome에서 실제 카메라로 직접 연결(`host` → `host`), relay 연결(`relay` → `relay`), 같은 역할 재입장(`REPLACED`)을 확인했다. Windows Chrome은 확인하지 못해 8장에 남긴다 |
+| I4 | 손실 주입 (선택) | 손실·지연을 준 상태의 지표 JSON 확보 | 완료(2026-12-05). Chrome 필드 트라이얼(`WebRTC-FakeNetworkSendConfig`)은 적용되지 않았다(받은 지표에 손실 0). coturn 송신 방향의 netem(손실 10%, 지연 100 ms)으로 확보했다. 주입은 STUN 요청 200개로 확인했다(응답률 100% → 89.5%, 왕복 시간 중앙값 1.03 → 101.68 ms, 해제 뒤 100%, 1.25 ms). 받은 파일의 앞 15초는 netem을 걸기 전 구간이다. 절차는 `scripts/netem.sh`와 `scripts/stun-probe.mjs`다 |
 
 #### H1. CI·클라우드 하네스 정리(클라우드, 4단계와 병행)
 
@@ -368,22 +368,44 @@ consult-rtc-sample/
 
 ### 5단계: Chat
 
-| ID | 작업 | 완료 기준 |
-| --- | --- | --- |
-| R1 | 4단계의 지표 JSON(정상, 손실 주입)을 올려 비교 분석 | 짧은 품질 보고서 |
+| ID | 작업 | 완료 기준 | 결과 |
+| --- | --- | --- | --- |
+| R1 | 4단계의 지표 JSON(정상, 손실 주입)을 올려 비교 분석 | 짧은 품질 보고서 | 완료. 요약은 아래에 있다 |
+
+보고서: [화상상담 샘플 통화 품질 보고서 (R1)](https://claude.ai/artifact/Wk76ch2XJpTBgiWg8HzysH)
+
+- 손실 10%, 지연 100 ms를 넣은 구간에서 받은 영상 비트레이트가 34% 내려갔다(1,647 → 1,082 kbit/s). 프레임률은 30 fps를 유지했고 버려진 프레임은 없었다.
+- 같은 기기 안에서 직접 연결과 TURN 경유의 차이는 RTT 약 1.5 ms였다.
+- 지금 지표로는 재생 지연, 화면 멈춤, 음성 은닉, 해상도 변화를 알 수 없다.
+- 송신 `lossRate`(상대 RR의 `fractionLost` 표본)는 주입 구간에서 평균 17.1%로, 주입한 10%보다 높게 나왔다.
+- 수신 영상 `lossRate`는 8.9%로 음성(10.2%)보다 낮게 나왔다. 이유와 고칠 방법은 보고서의 "개선 제안" 2번에 있다.
+
+### 다음 주기 후보
+
+| ID | 작업 | 어디서 | 완료 기준 |
+| --- | --- | --- | --- |
+| F1 | 품질 지표 추가. 수신: `nackCount`, `retransmittedPacketsReceived`, `fecPacketsReceived`, `jitterBufferDelay`와 `jitterBufferEmittedCount`, `freezeCount`와 `totalFreezesDuration`, `concealedSamples`와 `totalSamplesReceived`, `frameWidth`와 `frameHeight`. 송신: `qualityLimitationReason`. candidate pair: `availableOutgoingBitrate`. remote-inbound-rtp: `roundTripTime`. local candidate: `relayProtocol` | 클라우드 | 단위 테스트(`web/src/stats.test.ts`)와 E2E의 지표 테스트 |
+| F2 | 송신 `lossRate`를 RR `fractionLost` 표본 대신 누적 값으로 계산한다. remote-inbound-rtp `packetsLost` 증가분 ÷ (`packetsSent` − `retransmittedPacketsSent`) 증가분, 5초 이상 창 | 클라우드 | 단위 테스트 |
+| F3 | 수신 영상 `lossRate`의 분모에서 `retransmittedPacketsReceived` 증가분을 뺀다 | 클라우드 | 단위 테스트 |
+| F4 | F1~F3 뒤 같은 조건(netem 손실 10%, 지연 100 ms)으로 다시 재고, 상담원과 고객 양쪽 파일을 받는다 | 로컬 | 주입 전후의 지터 버퍼 지연, 은닉 비율, 재전송 수가 담긴 지표 JSON |
+| I2 | 4단계에서 넘어온 것. LAN 주소를 거치는 relay 경로와 만료된 자격증명 거절 | 로컬 | 4단계 표의 I2와 같다 |
 
 ## 7. 클라우드에 넘기는 기준
 
 - 테스트로 완료 여부가 판정되는 작업만 넘긴다.
 - 외부 TURN, UDP 경로, 실제 장치가 필요한 검증은 로컬(4단계)에서 한다.
 - 과제마다 주로 수정하는 경로를 다르게 잡아 PR 충돌을 줄인다.
+- 하네스가 검증해 주는 범위까지만 클라우드에 넘긴다. 하네스를 넓히면 넘길 수 있는 범위도 넓어진다. C3에서 relay 경로 E2E를 더하자 그 검증이 로컬에서 클라우드와 CI로 옮겨 갔다.
+- 조건을 주입하는 측정은, 주입이 실제로 들어갔는지를 측정과 별개의 방법으로 확인한 뒤에 한다. I4에서 필드 트라이얼이 적용되지 않은 것을 지표를 받은 뒤에야 알았다.
 
 ## 8. 열린 질문
 
-| 질문 | 확인 시점 |
-| --- | --- |
-| 클라우드 세션의 의존성 설치 방식 (SessionStart 훅 또는 환경 setup script) | 3단계 |
-| 클라우드 VM 안에서 E2E의 미디어 연결이 실제로 통과하는지 | 3단계 |
-| WSL2와 Docker Desktop 환경에서 Windows Chrome이 coturn에 닿는 경로. 2단계에서 WSL 안의 헤드리스 Chromium은 `localhost:3478`로 relay 연결이 됐고, Windows Chrome은 확인하지 않았다 | 4단계 (I2, I3) |
-| CI 러너에서 E2E 첫 이동이 `net::ERR_NETWORK_CHANGED`로 실패한 원인. 스택을 띄운 뒤 1~2초에 붙는 IPv6 link-local 주소와 겹쳤다는 정황은 있으나, 클라우드 세션과 러너에서 재현되지 않았다(H1-B). CI의 "네트워크 변화 기록 출력" 단계의 기록과 실패 trace의 `page.goto` 시각을 맞춰 본다 | 같은 실패가 다시 생길 때 |
-| 한쪽만 relay인 경로를 지원할지. 지금은 coturn에 `external-ip`가 없어 relay 주소가 컨테이너 내부 주소라서 양쪽 모두 relay인 경로(`?relay=1`)만 동작한다. I2는 이 경로로 검증할 수 있다. 지원하려면 `external-ip` 설정과 relay 포트(49160~49200/udp) 공개가 필요하다 | 4단계 (I2) |
+| 질문 | 확인 시점 | 상태 |
+| --- | --- | --- |
+| 클라우드 세션의 의존성 설치 방식 (SessionStart 훅 또는 환경 setup script) | 3단계 | 답. 세션이 `npm ci`를 직접 실행하고 스택은 `scripts/cloud-stack-up.sh`로 띄운다. 이 저장소를 위한 SessionStart 훅이나 환경 setup script는 두지 않았다. 3단계의 세션들은 다른 저장소용으로 만든 클라우드 환경에서 돌았다. `CHROME_PATH`는 환경에 미리 설정된 값을 쓴다(H1) |
+| 클라우드 VM 안에서 E2E의 미디어 연결이 실제로 통과하는지 | 3단계 | 답. 통과한다. relay 경로 E2E도 클라우드 세션과 CI에서 돈다 |
+| WSL2와 Docker Desktop 환경에서 Windows Chrome이 coturn에 닿는 경로. 2단계에서 WSL 안의 헤드리스 Chromium은 `localhost:3478`로 relay 연결이 됐고, Windows Chrome은 확인하지 않았다 | 4단계 (I2, I3) | 남음. 4단계를 macOS에서 해서 확인하지 못했다. macOS에서는 Docker Desktop이 3478/udp를 전달해 실제 Chrome의 relay 통화가 됐다(I3) |
+| CI 러너에서 E2E 첫 이동이 `net::ERR_NETWORK_CHANGED`로 실패한 원인. 스택을 띄운 뒤 1~2초에 붙는 IPv6 link-local 주소와 겹쳤다는 정황은 있으나, 클라우드 세션과 러너에서 재현되지 않았다(H1-B). CI의 "네트워크 변화 기록 출력" 단계의 기록과 실패 trace의 `page.goto` 시각을 맞춰 본다 | 같은 실패가 다시 생길 때 | 남음 |
+| 한쪽만 relay인 경로를 지원할지. 지금은 coturn에 `external-ip`가 없어 relay 주소가 컨테이너 내부 주소라서 양쪽 모두 relay인 경로(`?relay=1`)만 동작한다. I2는 이 경로로 검증할 수 있다. 지원하려면 `external-ip` 설정과 relay 포트(49160~49200/udp) 공개가 필요하다 | 4단계 (I2) | 남음. I2를 하지 않았다 |
+| Chrome에 `--force-fieldtrials="WebRTC-FakeNetworkSendConfig/loss_percent:10,queue_delay_ms:100/"`를 줘도 손실과 지연이 적용되지 않은 원인 | 그 방식이 다시 필요할 때 | 남음. 손실 주입은 `scripts/netem.sh`로 한다 |
+| macOS에서 `localhost`가 `::1`로 먼저 풀리는데 스택은 `127.0.0.1`에만 뜬다. 브라우저가 IPv4로 넘어가 통화에는 문제가 없었다. 영향이 있는 경우가 있는지 | 접속 지연을 조사할 때 | 남음 |

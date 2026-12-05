@@ -27,7 +27,7 @@ describe('parseClientMessage: 형식', () => {
   it('서버만 보내는 type은 거절한다', () => {
     expect(parse({ type: 'joined', peerPresent: true }).ok).toBe(false);
     expect(parse({ type: 'peer-joined', role: 'agent' }).ok).toBe(false);
-    expect(parse({ type: 'error', code: 'ROOM_FULL' }).ok).toBe(false);
+    expect(parse({ type: 'error', code: 'BAD_MESSAGE' }).ok).toBe(false);
   });
 });
 
