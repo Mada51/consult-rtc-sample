@@ -13,7 +13,12 @@
 # NET_ADMIN 권한으로 띄워, 그 안에서 coturn의 eth0에 tc qdisc를 건다. coturn 이미지에는 tc가 없어서다.
 # 임시 컨테이너는 명령이 끝나면 지워지고, qdisc는 coturn의 네임스페이스에 남는다.
 # docker-compose.yml과 coturn 컨테이너의 설정은 건드리지 않는다.
-# 임시 컨테이너는 실행할 때마다 alpine 이미지에 iproute2-tc를 설치하므로 인터넷 연결이 필요하다.
+#
+# tc가 든 이미지: 임시 컨테이너는 로컬 이미지 consult-rtc-netem:local(alpine:3.22에 iproute2-tc를 설치한 것)로 띄운다.
+# - 이미지가 없으면 처음 한 번만 만든다. 이때만 인터넷 연결이 필요하다. 있으면 다시 만들지 않는다.
+# - 빌드는 coturn의 네트워크 네임스페이스 밖에서 한다. 임시 컨테이너 안에서 설치하면 그 통신이 netem이 걸린
+#   eth0으로 나가서, 손실을 크게 건 뒤에는 clear와 status가 설치 단계에서 실패해 건 것을 지우지 못한다.
+# - 이미지를 지우려면 docker rmi consult-rtc-netem:local 을 실행한다. 다음 실행 때 다시 만든다.
 #
 # 걸리는 방향: coturn의 송신(coturn → 브라우저)뿐이다. coturn이 받는 패킷에는 걸리지 않는다.
 # - 미디어가 coturn을 지나야 걸린다. 양쪽이 모두 ?relay=1로 입장한 통화여야 한다.
@@ -36,7 +41,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 LOSS="${NETEM_LOSS:-10%}"
 DELAY="${NETEM_DELAY:-100ms}"
-TC_IMAGE="alpine:3.22"
+TC_IMAGE="consult-rtc-netem:local"
+TC_BASE_IMAGE="alpine:3.22"
 DEVICE="eth0"
 
 log() { printf '[netem] %s\n' "$*" >&2; }
@@ -51,14 +57,27 @@ usage() {
 EOF
 }
 
+# tc가 든 이미지가 없으면 만든다. 있으면 아무것도 하지 않는다.
+# 표준 입력의 Dockerfile로 빌드하므로 빌드의 통신은 coturn의 네트워크 네임스페이스를 지나지 않는다.
+ensure_tc_image() {
+  if docker image inspect "$TC_IMAGE" >/dev/null 2>&1; then
+    return
+  fi
+  log "tc가 든 이미지 $TC_IMAGE 를 만든다. 처음 한 번만 하고, 인터넷 연결이 필요하다."
+  docker build --quiet --tag "$TC_IMAGE" - >/dev/null <<EOF || die "이미지 $TC_IMAGE 를 만들지 못했다."
+FROM $TC_BASE_IMAGE
+RUN apk add --no-cache iproute2-tc
+EOF
+}
+
 # coturn의 네트워크 네임스페이스 안에서 sh 스크립트를 실행한다. 값은 환경변수로만 넘긴다.
+# 이 안에서는 아무것도 내려받지 않는다. netem이 걸린 뒤에도 clear와 status가 되어야 해서다.
 in_coturn_netns() {
   docker run --rm \
     --network "container:$COTURN_ID" \
     --cap-add NET_ADMIN \
     -e "NETEM_DEVICE=$DEVICE" -e "NETEM_LOSS=$LOSS" -e "NETEM_DELAY=$DELAY" \
-    "$TC_IMAGE" sh -ec "apk add --no-cache iproute2-tc >/dev/null
-$1"
+    "$TC_IMAGE" sh -ec "$1"
 }
 
 show_status() {
@@ -82,6 +101,8 @@ esac
 
 COTURN_ID="$(docker compose ps -q coturn 2>/dev/null || true)"
 [ -n "$COTURN_ID" ] || die "coturn 컨테이너가 떠 있지 않다. 먼저 docker compose up -d --build로 스택을 띄운다."
+
+ensure_tc_image
 
 case "$1" in
   apply)

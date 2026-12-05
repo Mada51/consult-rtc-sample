@@ -370,7 +370,7 @@ scripts/e2e-cold-start-loop.sh 20
 - **통화를 시작한 뒤에 걸면 파일의 앞부분은 걸기 전 구간이다.** 손실과 RTT가 바뀌는 측정값부터가 주입 구간이다. 처음부터 걸린 상태를 재려면 3, 4번을 2번보다 먼저 한다.
 - **지우지 않으면 그 뒤의 relay 통화와 E2E(`e2e/tests/relay.spec.ts`)에도 걸린다.** `docker compose down`으로 스택을 내려도 함께 사라진다.
 - **Chrome 필드 트라이얼 방식은 적용되지 않았다.** `--force-fieldtrials="WebRTC-FakeNetworkSendConfig/loss_percent:10,queue_delay_ms:100/"`를 준 Chrome으로 받은 지표에는 손실이 0이었다. 원인은 확인하지 않았다.
-- 확인한 환경은 macOS(Apple Silicon)의 Docker Desktop뿐이다. `scripts/netem.sh`는 실행할 때마다 임시 컨테이너에 `tc`를 설치하므로 인터넷 연결이 필요하다.
+- 확인한 환경은 macOS(Apple Silicon)의 Docker Desktop뿐이다. `scripts/netem.sh`는 `tc`가 든 로컬 이미지 `consult-rtc-netem:local`을 처음 한 번만 만들고, 그때만 인터넷 연결이 필요하다. 이미지가 있으면 다시 만들지 않는다. 지우려면 `docker rmi consult-rtc-netem:local`을 실행한다.
 
 ### CI
 
